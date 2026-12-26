@@ -15,32 +15,30 @@ import pytz
 
 # --- 1. CONFIGURACIÓN ---
 st.set_page_config(page_title="NOVARCEL GENOMA v2 - BTD", page_icon="🧬", layout="wide")
-st.title("ANALISIS DE GENOMA")
+st.title("ANÁLISIS DE GENOMA")
 st.markdown("### Herramienta De Pre-Cribado De Hallazgos Secundarios ACMG SF v3.3")
 st.info(
     "🧬 **Escenario principal de validación: Deficiencia de Biotinidasa (BTD)** — "
     "enfermedad autosómica recesiva tratable con biotina oral, ausente del tamizaje neonatal de Ecuador. "
-    "Este módulo es exclusivo para **BTD + genes ACMG SF v3.3** (no incluye las enfermedades fundadoras locales)."
+    "Módulo exclusivo para **BTD + genes ACMG SF v3.3**."
 )
 st.warning("No sustituye el diagnóstico médico profesional. Los datos deben anonimizarse antes de subirse.")
 st.markdown("---")
 
-# --- 2. LISTA PURA ACMG SF v3.3 (GRCh38) — SOLO BTD Y GENES ACMG ---
+# --- 2. LISTA PURA ACMG SF v3.3 (GRCh38) ---
 ACMG_SF_GENES = {
-    # ============ ESCENARIO PRINCIPAL ============
     "BTD": {
         "chr": "3", "start": 15601340, "end": 15722311,
         "inheritance": "AR",
         "pathology": "Deficiencia de Biotinidasa (BTD)",
-        "treatment": "INICIAR BIOTINA ORAL 5-20 mg/dia (deficiencia profunda) o 5 mg/semana (parcial) + confirmacion enzimatica urgente",
+        "treatment": "INICIAR BIOTINA ORAL 5-20 mg/día (deficiencia profunda) o 5 mg/semana (parcial) + confirmación enzimática urgente",
         "note": "Gen con mayor frecuencia de portadores en ACMG SF v3.3 (~1/16). Ausente del TMN de Ecuador."
     },
-    # ============ METABOLISMO ACMG SF ============
     "GAA": {
         "chr": "17", "start": 80101000, "end": 80119000,
         "inheritance": "AR",
         "pathology": "Enfermedad de Pompe",
-        "treatment": "Terapia de reemplazo enzimatico"
+        "treatment": "Terapia de reemplazo enzimático"
     },
     "GLA": {
         "chr": "X", "start": 101398000, "end": 101408000,
@@ -52,9 +50,8 @@ ACMG_SF_GENES = {
         "chr": "X", "start": 38352000, "end": 38427000,
         "inheritance": "XL",
         "pathology": "Deficiencia de OTC (ciclo de la urea)",
-        "treatment": "Restriccion proteica, arginina, benzoato"
+        "treatment": "Restricción proteica, arginina, benzoato"
     },
-    # ============ CARDIOVASCULAR ACMG SF ============
     "LDLR": {
         "chr": "19", "start": 11000000, "end": 11044000,
         "inheritance": "AD",
@@ -76,69 +73,66 @@ ACMG_SF_GENES = {
     "MYH7": {
         "chr": "14", "start": 23412000, "end": 23438000,
         "inheritance": "AD",
-        "pathology": "Miocardiopatia hipertrofica (MYH7)",
-        "treatment": "Betabloqueantes, evaluacion cardiologica"
+        "pathology": "Miocardiopatía hipertrófica (MYH7)",
+        "treatment": "Betabloqueantes, evaluación cardiológica"
     },
     "MYBPC3": {
         "chr": "11", "start": 47333000, "end": 47353000,
         "inheritance": "AD",
-        "pathology": "Miocardiopatia hipertrofica (MYBPC3)",
-        "treatment": "Betabloqueantes, evaluacion cardiologica"
+        "pathology": "Miocardiopatía hipertrófica (MYBPC3)",
+        "treatment": "Betabloqueantes, evaluación cardiológica"
     },
-    # ============ CANCER HEREDITARIO ACMG SF ============
     "BRCA1": {
         "chr": "17", "start": 43044295, "end": 43170245,
         "inheritance": "AD",
-        "pathology": "Cancer de mama/ovario hereditario (BRCA1)",
-        "treatment": "Vigilancia intensiva, cirugia profilactica"
+        "pathology": "Cáncer de mama/ovario hereditario (BRCA1)",
+        "treatment": "Vigilancia intensiva, cirugía profiláctica"
     },
     "BRCA2": {
         "chr": "13", "start": 32315086, "end": 32400268,
         "inheritance": "AD",
-        "pathology": "Cancer de mama/ovario hereditario (BRCA2)",
-        "treatment": "Vigilancia intensiva, cirugia profilactica"
+        "pathology": "Cáncer de mama/ovario hereditario (BRCA2)",
+        "treatment": "Vigilancia intensiva, cirugía profiláctica"
     },
     "TP53": {
         "chr": "17", "start": 7661779, "end": 7687550,
         "inheritance": "AD",
-        "pathology": "Sindrome de Li-Fraumeni (TP53)",
-        "treatment": "Vigilancia oncologica intensiva"
+        "pathology": "Síndrome de Li-Fraumeni (TP53)",
+        "treatment": "Vigilancia oncológica intensiva"
     },
     "MLH1": {
         "chr": "3", "start": 36993350, "end": 37050846,
         "inheritance": "AD",
-        "pathology": "Sindrome de Lynch (MLH1)",
-        "treatment": "Vigilancia colonoscopica"
+        "pathology": "Síndrome de Lynch (MLH1)",
+        "treatment": "Vigilancia colonoscópica"
     },
     "MSH2": {
         "chr": "2", "start": 47403000, "end": 47500000,
         "inheritance": "AD",
-        "pathology": "Sindrome de Lynch (MSH2)",
-        "treatment": "Vigilancia colonoscopica"
+        "pathology": "Síndrome de Lynch (MSH2)",
+        "treatment": "Vigilancia colonoscópica"
     },
     "MSH6": {
         "chr": "2", "start": 47703000, "end": 47775000,
         "inheritance": "AD",
-        "pathology": "Sindrome de Lynch (MSH6)",
-        "treatment": "Vigilancia colonoscopica"
+        "pathology": "Síndrome de Lynch (MSH6)",
+        "treatment": "Vigilancia colonoscópica"
     },
     "APC": {
         "chr": "5", "start": 112707000, "end": 112846000,
         "inheritance": "AD",
         "pathology": "Poliposis adenomatosa familiar (APC)",
-        "treatment": "Colectomia, vigilancia"
+        "treatment": "Colectomía, vigilancia"
     },
 }
 
-# --- LÍMITES DE SEGURIDAD / RENDIMIENTO ---
 MAX_FILE_MB = 500
 MAX_LINEAS_VCF = 10_000_000
 MAX_VARIANTES_POR_GEN = 50
-FRECUENCIA_MAX = 0.05  # 5%
+FRECUENCIA_MAX = 0.05
 SOLO_PASS = False
 API_EMAIL = "marcelozumarraga01@gmail.com"
 
-# Mapa de cromosomas a accesiones RefSeq GRCh38 para consulta HGVS en ClinVar
 REFSEQ_GRCH38 = {
     "1": "NC_000001.11", "2": "NC_000002.12", "3": "NC_000003.12",
     "4": "NC_000004.12", "5": "NC_000005.10", "6": "NC_000006.12",
@@ -150,9 +144,8 @@ REFSEQ_GRCH38 = {
     "22": "NC_000022.11", "X": "NC_000023.11", "Y": "NC_000024.10",
 }
 
-# --- 3. UTILIDADES PDF, HASH, ANONIMIZACIÓN Y GENOTIPO ---
+# --- 3. UTILIDADES ---
 def _sanitizar_pdf(texto):
-    """Convierte cualquier texto a caracteres seguros para Latin-1 (Helvetica en fpdf2)."""
     if texto is None:
         return ""
     s = str(texto)
@@ -184,7 +177,6 @@ def interpretar_gt(gt):
     return "No especificado"
 
 def anonimizar_vcf(file_obj):
-    """Mantiene columnas 1-8 + GT (anonimizado). Conserva ID (col 3) para rsID."""
     nombre = getattr(file_obj, "name", "").lower()
     if nombre.endswith(".gz"):
         f = gzip.open(file_obj, "rt", encoding="utf-8", errors="ignore")
@@ -234,7 +226,7 @@ def encontrar_gen(crom, pos):
             return gen, info
     return None, None
 
-# --- 4. CLINVAR MEJORADO (rsID + HGVS GRCh38 + MyVariant.info + chrpos) ---
+# --- 4. CLINVAR ---
 def _clasificar_texto(desc):
     d = (desc or "").lower()
     if not d or "no classification" in d:
@@ -261,7 +253,6 @@ def consultar_clinvar(cromosoma, posicion, ref, alt, vid=""):
     pos_str = str(posicion)
     vid_clean = str(vid).strip().lower()
 
-    # 1) MyVariant.info por rsID o HGVS GRCh38
     try:
         q = vid_clean if vid_clean.startswith("rs") else f"chr{crom}:g.{pos_str}{ref_u}>{alt_u}"
         r = requests.get(
@@ -292,7 +283,6 @@ def consultar_clinvar(cromosoma, posicion, ref, alt, vid=""):
     except Exception:
         pass
 
-    # 2) NCBI ClinVar E-utilities: rsID -> HGVS GRCh38 -> chrpos
     terms = []
     if vid_clean.startswith("rs"):
         terms.append(f"{vid_clean}[rs]")
@@ -359,7 +349,6 @@ def evaluar_reporte(gen, info, variantes_clasificadas):
         if len(p_lp) >= 1:
             return {
                 "reportable": True,
-                "tipo": "Hallazgo secundario reportable",
                 "razon": f"Gen AD con {len(p_lp)} variante(s) P/LP",
                 "variantes": p_lp,
             }
@@ -369,21 +358,18 @@ def evaluar_reporte(gen, info, variantes_clasificadas):
         if homocigotos:
             return {
                 "reportable": True,
-                "tipo": "Hallazgo secundario reportable",
                 "razon": "Gen AR con variante P/LP en homocigosis",
-                "variantes": homocigotos,
+                "variantes": p_lp,
             }
         if len(p_lp) >= 2:
             return {
                 "reportable": True,
-                "tipo": "Hallazgo secundario reportable",
                 "razon": f"Gen AR con {len(p_lp)} variantes P/LP (heterocigoto compuesto)",
                 "variantes": p_lp,
             }
         if len(p_lp) == 1:
             return {
                 "reportable": False,
-                "tipo": "Portador",
                 "razon": "Gen AR con 1 variante P/LP (portador, no hallazgo secundario)",
                 "variantes": p_lp,
             }
@@ -393,14 +379,12 @@ def evaluar_reporte(gen, info, variantes_clasificadas):
             if v["Genotipo"] in ("Homocigoto afectado", "Hemicigoto afectado"):
                 return {
                     "reportable": True,
-                    "tipo": "Hallazgo secundario reportable",
                     "razon": "Gen XL con variante P/LP en hemicigoto/homocigoto",
-                    "variantes": [v],
+                    "variantes": p_lp,
                 }
         if len(p_lp) >= 2:
             return {
                 "reportable": True,
-                "tipo": "Hallazgo secundario reportable",
                 "razon": f"Gen XL con {len(p_lp)} variantes P/LP",
                 "variantes": p_lp,
             }
@@ -430,7 +414,7 @@ def generar_reporte_pdf(df_btd, df_otros, df_portadores, meta=None):
     zona_ecuador = pytz.timezone("America/Guayaquil")
     hora_ecuador = datetime.now(zona_ecuador).strftime("%Y-%m-%d %H:%M:%S")
     pdf.set_font("helvetica", "", 9)
-    pdf.cell(0, 6, _sanitizar_pdf(f"Fecha de generacion: {hora_ecuador}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, _sanitizar_pdf(f"Fecha de generación: {hora_ecuador}"), new_x="LMARGIN", new_y="NEXT")
     pdf.cell(0, 6, _sanitizar_pdf("Creado por Marcelo Zumarraga - Ecuador"), new_x="LMARGIN", new_y="NEXT")
     if meta:
         sha_corto = str(meta.get("sha256", "N/A"))
@@ -463,16 +447,17 @@ def generar_reporte_pdf(df_btd, df_otros, df_portadores, meta=None):
         hs = FontFace(emphasis="BOLD", color=255, fill_color=(200, 0, 0))
         with pdf.table(
             headings_style=hs,
-            text_align=("CENTER",) * 6,
+            text_align=("CENTER",) * 7,
             line_height=6,
             width=270,
-            col_widths=(22, 24, 28, 42, 78, 76)
+            col_widths=(18, 20, 22, 28, 38, 72, 72)
         ) as t:
             h = t.row()
-            for x in ["Posicion", "Cambio", "Genotipo", "Clasificacion ClinVar", "Estado de reporte", "Accion clinica"]:
+            for x in ["ID", "Posición", "Cambio", "Genotipo", "Clasificación ClinVar", "Estado de reporte", "Acción clínica"]:
                 h.cell(_sanitizar_pdf(x))
             for _, row in df_btd.iterrows():
                 r = t.row()
+                r.cell(_sanitizar_pdf(row.get("ID", "")))
                 r.cell(_sanitizar_pdf(row.get("Posición", "")))
                 r.cell(_sanitizar_pdf(row.get("Cambio", "")))
                 r.cell(_sanitizar_pdf(row.get("Genotipo", "")))
@@ -505,7 +490,7 @@ def generar_reporte_pdf(df_btd, df_otros, df_portadores, meta=None):
             col_widths=(30, 25, 30, 30, 75, 80)
         ) as t:
             h = t.row()
-            for x in ["Gen", "Posicion", "Cambio", "Genotipo", "Patologia", "Tratamiento"]:
+            for x in ["Gen", "Posición", "Cambio", "Genotipo", "Patología", "Tratamiento"]:
                 h.cell(_sanitizar_pdf(x))
             for _, row in df_otros.iterrows():
                 r = t.row()
@@ -538,7 +523,7 @@ def generar_reporte_pdf(df_btd, df_otros, df_portadores, meta=None):
             col_widths=(30, 25, 30, 30, 155)
         ) as t:
             h = t.row()
-            for x in ["Gen", "Posicion", "Cambio", "Genotipo", "Nota"]:
+            for x in ["Gen", "Posición", "Cambio", "Genotipo", "Nota"]:
                 h.cell(_sanitizar_pdf(x))
             for _, row in df_portadores.iterrows():
                 r = t.row()
@@ -552,7 +537,7 @@ def generar_reporte_pdf(df_btd, df_otros, df_portadores, meta=None):
     pdf.set_font("helvetica", "I", 8)
     pdf.cell(
         0, 10,
-        _sanitizar_pdf("Reporte generado por NOVARCEL GENOMA v2. Prototipo en validacion. No reemplaza el diagnostico medico profesional."),
+        _sanitizar_pdf("Reporte generado por NOVARCEL GENOMA v2. Prototipo en validación. No reemplaza el diagnóstico médico profesional."),
         align="C"
     )
     return bytes(pdf.output())
@@ -569,12 +554,11 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
     st.subheader("Análisis de Archivo VCF — Hallazgos Secundarios ACMG SF v3.3")
     st.markdown("**Gen prioritario: BTD (Deficiencia de Biotinidasa) — AR tratable con biotina oral**")
 
-    # Archivo de validación con variantes reales de BTD (rs28934601 homocigoto + rs13078881)
     with st.expander("🧪 Descargar archivo de validación BTD (VCF real con rsID ClinVar)"):
         st.caption(
-            "Incluye BTD rs28934601 (c.1612C>T, p.Arg538Cys, homocigoto patogénico -> dispara alerta y biotina oral), "
-            "BTD rs13078881 (c.1330G>C, p.Asp444His, heterocigoto) y variantes filtradas/control. "
-            "NO incluye NAGLU, ATP7B ni GHR."
+            "Incluye BTD rs28934601 (Homocigoto Patogénica -> reportable), "
+            "BTD rs13078881 (Heterocigoto, clasificación conflictiva -> no reportable individualmente), "
+            "una variante común filtrada y una fuera de región."
         )
         vcf_prueba = """##fileformat=VCFv4.2
 ##source=NOVARCEL_GENOMA_V2_VALIDACION_BTD_REAL
@@ -595,7 +579,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT\t0/1
         )
 
     uploaded_file = st.file_uploader(
-        "Elige un archivo VCF (.vcf, .vcf.txt, .txt, .gz)",
+        "Elige un archivo VCF (.vcf, .txt, .gz)",
         type=["vcf", "txt", "gz"]
     )
 
@@ -686,11 +670,11 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT\t0/1
                     variantes_clasificadas.append({
                         "Cromosoma": v["Cromosoma"],
                         "Posición": v["Posición"],
+                        "ID": v.get("ID", ""),
                         "Cambio": f"{v['Ref']} > {v['Alt']}",
                         "Genotipo": gt_texto,
                         "clasificacion": clasificacion,
                         "review": review,
-                        "ID": v.get("ID", ""),
                         "gen": gen,
                         "patologia": info["pathology"],
                         "herencia": info["inheritance"],
@@ -703,24 +687,46 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT\t0/1
 
                 if gen == "BTD":
                     es_rep = bool(evaluacion and evaluacion["reportable"])
-                    homocig = any(v["Genotipo"] == "Homocigoto afectado" for v in variantes_clasificadas
-                                  if v["clasificacion"] in ("Patogénica", "Probablemente patogénica"))
+
                     for v in variantes_clasificadas:
-                        if es_rep:
-                            if homocig:
-                                estado_txt = "HALLAZGO SECUNDARIO REPORTABLE - HOMOCIGOTO P/LP EN BTD (DEFICIENCIA DE BIOTINIDASA)"
+                        es_p_lp = v["clasificacion"] in ("Patogénica", "Probablemente patogénica")
+
+                        if es_rep and es_p_lp:
+                            if v["Genotipo"] == "Homocigoto afectado":
+                                estado_txt = "HALLAZGO SECUNDARIO REPORTABLE - VARIANTE CAUSAL (HOMOCIGOTO P/LP EN BTD)"
                             else:
-                                estado_txt = "HALLAZGO SECUNDARIO REPORTABLE - HETEROCIGOTO COMPUESTO P/LP EN BTD (DEFICIENCIA DE BIOTINIDASA)"
-                            accion_txt = info.get("treatment", "INICIAR BIOTINA ORAL + confirmacion enzimatica")
-                        elif any(v["clasificacion"] in ("Patogénica", "Probablemente patogénica") for v in [v]):
-                            estado_txt = "PORTADOR - NO REPORTABLE COMO HALLAZGO SECUNDARIO (requiere 2 P/LP o 1 homocigoto)"
-                            accion_txt = "Consejo genetico de portador"
+                                estado_txt = "HALLAZGO SECUNDARIO REPORTABLE - VARIANTE CAUSAL (HETEROCIGOTO COMPUESTO P/LP EN BTD)"
+                            accion_txt = info.get(
+                                "treatment",
+                                "INICIAR BIOTINA ORAL 5-20 mg/día + confirmación enzimática urgente"
+                            )
+
+                        elif es_rep and not es_p_lp:
+                            estado_txt = (
+                                f"NO REPORTABLE INDIVIDUALMENTE - Clasificación: {v['clasificacion']} "
+                                f"(no cumple criterio P/LP)"
+                            )
+                            accion_txt = (
+                                "No atribuible como variante causal individual; "
+                                "interpretar en contexto del gen BTD (confirmación enzimática)"
+                            )
+
+                        elif not es_rep and es_p_lp:
+                            estado_txt = (
+                                "PORTADOR - NO REPORTABLE COMO HALLAZGO SECUNDARIO "
+                                "(requiere 2 P/LP o 1 homocigoto)"
+                            )
+                            accion_txt = "Consejo genético de portador"
+
                         else:
-                            estado_txt = "NO REPORTABLE - variante sin clasificacion patogenica en ClinVar"
-                            accion_txt = "Sin accion clinica por esta variante"
+                            estado_txt = (
+                                f"NO REPORTABLE - variante sin clasificación patogénica "
+                                f"({v['clasificacion']})"
+                            )
+                            accion_txt = "Sin acción clínica por esta variante"
 
                         btd_encontradas.append({
-                            "Gen": "BTD",
+                            "ID": v["ID"],
                             "Posición": v["Posición"],
                             "Cambio": v["Cambio"],
                             "Genotipo": v["Genotipo"],
@@ -728,6 +734,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT\t0/1
                             "Estado reporte": estado_txt,
                             "Acción clínica": accion_txt
                         })
+
                 elif evaluacion and evaluacion["reportable"]:
                     for v in evaluacion["variantes"]:
                         otros_reportables.append({
@@ -849,3 +856,4 @@ components.html(igv_html, height=450)
 
 st.markdown("---")
 st.caption("Marcelo Zumarraga - Ecuador | NOVARCEL GENOMA v2 — Enfoque BTD + ACMG SF v3.3")
+
