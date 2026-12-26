@@ -17,19 +17,20 @@ import pytz
 st.set_page_config(page_title="NOVARCEL GENOMA v2", page_icon="🧬", layout="wide")
 st.title("ANALISIS DE GENOMA")
 st.markdown("### Herramienta De Pre-Cribado De Hallazgos Secundarios ACMG SF v3.3")
-st.info("🧬 **Escenario principal de validación: Deficiencia de Biotinidasa (BTD)** — enfermedad autosómica recesiva tratable con biotina oral, ausente del tamizaje neonatal de Ecuador.")
+st.info(
+    "🧬 **Escenario principal de validación: Deficiencia de Biotinidasa (BTD)** — "
+    "enfermedad autosómica recesiva tratable con biotina oral, ausente del tamizaje neonatal de Ecuador."
+)
 st.warning("No sustituye el diagnóstico médico profesional. Los datos deben anonimizarse antes de subirse.")
 st.markdown("---")
 
-# --- 2. LISTA DE GENES ACMG SF v3.3 (GRCh38) ---
-# Key: símbolo del gen. Value: coordenadas + metadatos clínicos.
+# --- 2. LISTA DE GENES ACMG SF v3.3 (GRCh38) + ENRIQUECIMIENTO LOCAL ECUADOR ---
 ACMG_SF_GENES = {
     # ============ ENFERMEDADES DEL METABOLISMO (BTD es el escenario principal) ============
     "BTD": {
         "chr": "3", "start": 15601340, "end": 15722311,
         "inheritance": "AR",
         "pathology": "Deficiencia de Biotinidasa",
-        "phenotype": "Deficiencia de biotinidasa (profunda o parcial)",
         "priority": "PRIMARIA - escenario de validación principal",
         "treatment": "Biotina oral 5-20 mg/día (profunda) o 5 mg/semana (parcial) - tratable, bajo costo",
         "note": "Gen con mayor frecuencia de portadores en ACMG SF v3.3 (~1/16). Ausente del TMN de Ecuador."
@@ -126,11 +127,11 @@ ACMG_SF_GENES = {
         "pathology": "Poliposis adenomatosa familiar",
         "treatment": "Colectomía, vigilancia"
     },
-    # ============ ENRIQUECIMIENTO LOCAL ECUADOR (del proyecto previo) ============
+    # ============ ENRIQUECIMIENTO LOCAL ECUADOR (proyecto previo) ============
     "ATP7B": {
         "chr": "13", "start": 51930000, "end": 52030000,
         "inheritance": "AR",
-        "pathology": "Enfermedad de Wilson",
+        "pathology": "Enfermedad de Wilson (ATP7B)",
         "treatment": "Penicilamina, zinc, dieta baja en cobre",
         "local_variants": [
             {"pos": "51958367", "ref": "C", "alt": "CC", "name": "c.2052dupC (p.Met685*)", "region": "Guayaquil (Costa)"},
@@ -140,7 +141,7 @@ ACMG_SF_GENES = {
     "NAGLU": {
         "chr": "17", "start": 42530000, "end": 42550000,
         "inheritance": "AR",
-        "pathology": "Sanfilippo B",
+        "pathology": "Sanfilippo B (NAGLU)",
         "treatment": "Manejo multidisciplinario",
         "local_variants": [
             {"pos": "42543493", "ref": "T", "alt": "C", "name": "c.1487T>C (p.Leu496Pro)", "region": "Manabí, Guayas, Los Ríos, Santo Domingo"},
@@ -149,10 +150,10 @@ ACMG_SF_GENES = {
     "GHR": {
         "chr": "5", "start": 42420000, "end": 42850000,
         "inheritance": "AR",
-        "pathology": "Síndrome de Laron",
+        "pathology": "Síndrome de Laron (GHR)",
         "treatment": "IGF-1 recombinante",
         "local_variants": [
-            {"pos": "42699978", "ref": "G", "alt": "A", "name": "E180splice (c.594A>G)", "region": "Loja, El Oro"},
+            {"pos": "42699978", "ref": "G", "alt": "A", "name": "E180splice (c.594A>G)", "region": "Loja, El Oro (Sur de Ecuador)"},
         ]
     },
 }
@@ -161,11 +162,34 @@ ACMG_SF_GENES = {
 MAX_FILE_MB = 500
 MAX_LINEAS_VCF = 10_000_000
 MAX_VARIANTES_POR_GEN = 50
-FRECUENCIA_MAX = 0.05  # 5% - filtrar variantes comunes (INFO/AF)
+FRECUENCIA_MAX = 0.05  # 5% - filtra variantes comunes en INFO/AF
 SOLO_PASS = False
 API_EMAIL = "marcelozumarraga01@gmail.com"
 
-# --- 3. FUNCIONES DE HASH, ANONIMIZACIÓN Y GENOTIPO ---
+# --- 3. UTILIDADES PDF, HASH, ANONIMIZACIÓN Y GENOTIPO ---
+def _sanitizar_pdf(texto):
+    """
+    Convierte cualquier texto a caracteres seguros para Latin-1 (Helvetica en fpdf2).
+    Conserva acentos españoles (á, é, í, ó, ú, ñ) y reemplaza guiones largos/emojis.
+    """
+    if texto is None:
+        return ""
+    s = str(texto)
+    reemplazos = {
+        "\u2014": "-",   # em dash —
+        "\u2013": "-",   # en dash –
+        "\u2018": "'",   # comilla simple izquierda
+        "\u2019": "'",   # comilla simple derecha
+        "\u201c": '"',   # comilla doble izquierda
+        "\u201d": '"',   # comilla doble derecha
+        "\u2026": "...", # puntos suspensivos
+        "\u2022": "*",   # viñeta
+        "\xa0": " ",     # espacio no separable
+    }
+    for k, v in reemplazos.items():
+        s = s.replace(k, v)
+    return s.encode("latin-1", "replace").decode("latin-1")
+
 def hash_archivo(contenido_bytes):
     return hashlib.sha256(contenido_bytes).hexdigest()
 
@@ -174,7 +198,7 @@ def interpretar_gt(gt):
     gt_limpio = gt.strip().replace("|", "/") if gt else "."
     if gt_limpio == "1/1":
         return "Homocigoto afectado"
-    if gt_limpio == "1":  # hemicigoto (varón X-linked)
+    if gt_limpio == "1":
         return "Hemicigoto afectado"
     if gt_limpio in ("0/1", "1/0"):
         return "Heterocigoto portador"
@@ -217,13 +241,7 @@ def anonimizar_vcf(file_obj):
 def extraer_af_info(info_field):
     """Extrae frecuencia alélica del campo INFO si existe."""
     for item in info_field.split(";"):
-        if item.startswith("AF="):
-            try:
-                values = item.split("=")[1].split(",")
-                return max(float(v) for v in values)
-            except Exception:
-                pass
-        if item.startswith("CAF="):
+        if item.startswith("AF=") or item.startswith("CAF="):
             try:
                 values = item.split("=")[1].split(",")
                 return max(float(v) for v in values)
@@ -233,7 +251,7 @@ def extraer_af_info(info_field):
 
 def encontrar_gen(crom, pos):
     """Identifica el gen ACMG SF por cromosoma y posición."""
-    crom_limpio = crom.replace("chr", "").upper() if crom else ""
+    crom_limpio = str(crom).replace("chr", "").upper() if crom else ""
     try:
         pos_int = int(pos)
     except (ValueError, TypeError):
@@ -243,10 +261,27 @@ def encontrar_gen(crom, pos):
             return gen, info
     return None, None
 
+def coincide_variante_local(pos, ref, alt, info):
+    """Compara con variantes locales conocidas tolerando prefijos (indels)."""
+    if "local_variants" not in info:
+        return None, ""
+    pos_str = str(pos)
+    ref_u = ref.upper()
+    alt_u = alt.upper()
+    for lv in info["local_variants"]:
+        if lv["pos"] == pos_str:
+            lref = lv["ref"].upper()
+            lalt = lv["alt"].upper()
+            if ref_u == lref and (
+                alt_u == lalt or alt_u.startswith(lalt) or lalt.startswith(alt_u)
+            ):
+                return lv, f"Variante local conocida: {lv['name']} ({lv['region']})"
+    return None, ""
+
 # --- 4. CLINVAR ---
 @st.cache_data(show_spinner=False, max_entries=1000)
 def consultar_clinvar(cromosoma, posicion, ref, alt):
-    crom = cromosoma.replace("chr", "")
+    crom = str(cromosoma).replace("chr", "")
     url = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
     params = {
         "db": "clinvar",
@@ -297,164 +332,227 @@ def consultar_clinvar(cromosoma, posicion, ref, alt):
     except Exception:
         return "Error de consulta", "Desconocido", 0
 
-# --- 5. LÓGICA DE REPORTE ACMG SF ---
+# --- 5. LÓGICA DE REPORTE ACMG SF v3.3 ---
 def evaluar_reporte(gen, info, variantes_clasificadas):
     """
     Reglas ACMG SF v3.3:
-    - AD: 1 variante P/LP → reportable
-    - AR: 1 homocigoto P/LP  O  2+ heterocigotos P/LP → reportable
-          (1 heterocigoto P/LP → portador, no reportable)
-    - XL: hemicigoto/homocigoto P/LP → reportable
-          mujer requiere 2 P/LP si recesivo
+    - AD: 1 variante P/LP -> reportable
+    - AR: 1 homocigoto P/LP O 2+ heterocigotos P/LP -> reportable
+          (1 heterocigoto P/LP -> portador, no reportable)
+    - XL: hemicigoto/homocigoto P/LP -> reportable
     """
     if not variantes_clasificadas:
         return None
 
-    p_lp = [v for v in variantes_clasificadas
-            if v["clasificacion"] in ("Patogénica", "Probablemente patogénica",
-                                       "Patogénica (conocimiento local Ecuador)")]
+    p_lp = [
+        v for v in variantes_clasificadas
+        if v["clasificacion"] in (
+            "Patogénica",
+            "Probablemente patogénica",
+            "Patogénica (conocimiento local Ecuador)",
+        )
+    ]
 
     if info["inheritance"] == "AD":
         if len(p_lp) >= 1:
-            return {"reportable": True, "tipo": "Hallazgo secundario reportable",
-                    "razon": f"Gen AD con {len(p_lp)} variante(s) P/LP", "variantes": p_lp}
+            return {
+                "reportable": True,
+                "tipo": "Hallazgo secundario reportable",
+                "razon": f"Gen AD con {len(p_lp)} variante(s) P/LP",
+                "variantes": p_lp,
+            }
 
     elif info["inheritance"] == "AR":
         homocigotos = [v for v in p_lp if v["Genotipo"] == "Homocigoto afectado"]
         if homocigotos:
-            return {"reportable": True, "tipo": "Hallazgo secundario reportable",
-                    "razon": "Gen AR con variante P/LP en homocigosis", "variantes": homocigotos}
+            return {
+                "reportable": True,
+                "tipo": "Hallazgo secundario reportable",
+                "razon": "Gen AR con variante P/LP en homocigosis",
+                "variantes": homocigotos,
+            }
         if len(p_lp) >= 2:
-            return {"reportable": True, "tipo": "Hallazgo secundario reportable",
-                    "razon": f"Gen AR con {len(p_lp)} variantes P/LP (heterocigoto compuesto)",
-                    "variantes": p_lp}
+            return {
+                "reportable": True,
+                "tipo": "Hallazgo secundario reportable",
+                "razon": f"Gen AR con {len(p_lp)} variantes P/LP (heterocigoto compuesto)",
+                "variantes": p_lp,
+            }
         if len(p_lp) == 1:
-            return {"reportable": False, "tipo": "Portador",
-                    "razon": "Gen AR con 1 variante P/LP (portador, no hallazgo secundario)",
-                    "variantes": p_lp}
+            return {
+                "reportable": False,
+                "tipo": "Portador",
+                "razon": "Gen AR con 1 variante P/LP (portador, no hallazgo secundario)",
+                "variantes": p_lp,
+            }
 
     elif info["inheritance"] == "XL":
         for v in p_lp:
             if v["Genotipo"] in ("Homocigoto afectado", "Hemicigoto afectado"):
-                return {"reportable": True, "tipo": "Hallazgo secundario reportable",
-                        "razon": "Gen XL con variante P/LP en hemicigoto/homocigoto",
-                        "variantes": [v]}
+                return {
+                    "reportable": True,
+                    "tipo": "Hallazgo secundario reportable",
+                    "razon": "Gen XL con variante P/LP en hemicigoto/homocigoto",
+                    "variantes": [v],
+                }
         if len(p_lp) >= 2:
-            return {"reportable": True, "tipo": "Hallazgo secundario reportable",
-                    "razon": f"Gen XL con {len(p_lp)} variantes P/LP", "variantes": p_lp}
+            return {
+                "reportable": True,
+                "tipo": "Hallazgo secundario reportable",
+                "razon": f"Gen XL con {len(p_lp)} variantes P/LP",
+                "variantes": p_lp,
+            }
 
     return None
 
-# --- 6. GENERADOR DE PDF ---
+# --- 6. GENERADOR DE PDF (100% seguro para Latin-1) ---
 def generar_reporte_pdf(df_btd, df_otros, df_portadores, meta=None):
     pdf = FPDF(orientation="L", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
 
     pdf.set_font("helvetica", "B", 20)
-    pdf.cell(0, 10, "NOVARCEL GENOMA v2", align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, _sanitizar_pdf("NOVARCEL GENOMA v2"), align="C", new_x="LMARGIN", new_y="NEXT")
+
     pdf.set_font("helvetica", "I", 12)
-    pdf.cell(0, 10, "Reporte de Hallazgos Secundarios ACMG SF v3.3", align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, _sanitizar_pdf("Reporte de Hallazgos Secundarios ACMG SF v3.3"), align="C", new_x="LMARGIN", new_y="NEXT")
+
     pdf.set_font("helvetica", "B", 10)
-    pdf.cell(0, 8, "Escenario principal: Deficiencia de Biotinidasa (BTD) — AR tratable", align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(
+        0, 8,
+        _sanitizar_pdf("Escenario principal: Deficiencia de Biotinidasa (BTD) - AR tratable"),
+        align="C", new_x="LMARGIN", new_y="NEXT"
+    )
     pdf.ln(3)
 
     zona_ecuador = pytz.timezone("America/Guayaquil")
     hora_ecuador = datetime.now(zona_ecuador).strftime("%Y-%m-%d %H:%M:%S")
     pdf.set_font("helvetica", "", 9)
-    pdf.cell(0, 6, f"Fecha de generación: {hora_ecuador}", new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 6, "Creado por Marcelo Zumarraga - Ecuador", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, _sanitizar_pdf(f"Fecha de generación: {hora_ecuador}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 6, _sanitizar_pdf("Creado por Marcelo Zumarraga - Ecuador"), new_x="LMARGIN", new_y="NEXT")
     if meta:
-        pdf.cell(0, 6, f"Hash SHA-256: {str(meta.get('sha256','N/A'))[:32]}...", new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 6,
-                 f"Variantes totales: {meta.get('total_variantes', 0)} | "
-                 f"En genes ACMG SF: {meta.get('en_acmg', 0)} | "
-                 f"Analizadas: {meta.get('analizadas', 0)}", new_x="LMARGIN", new_y="NEXT")
+        sha_corto = str(meta.get("sha256", "N/A"))
+        pdf.cell(0, 6, _sanitizar_pdf(f"Hash SHA-256: {sha_corto[:32]}..."), new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(
+            0, 6,
+            _sanitizar_pdf(
+                f"Variantes totales: {meta.get('total_variantes', 0)} | "
+                f"En genes ACMG SF: {meta.get('en_acmg', 0)} | "
+                f"Analizadas: {meta.get('analizadas', 0)}"
+            ),
+            new_x="LMARGIN", new_y="NEXT"
+        )
     pdf.ln(4)
 
-    # --- Sección BTD ---
+    # --- Sección 1: BTD ---
     pdf.set_font("helvetica", "B", 14)
     pdf.set_text_color(200, 0, 0)
-    pdf.cell(0, 10, "1. DEFICIENCIA DE BIOTINIDASA (BTD) — ESCENARIO PRINCIPAL", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(
+        0, 10,
+        _sanitizar_pdf("1. DEFICIENCIA DE BIOTINIDASA (BTD) - ESCENARIO PRINCIPAL"),
+        new_x="LMARGIN", new_y="NEXT"
+    )
     pdf.set_text_color(0, 0, 0)
 
     if df_btd is not None and not df_btd.empty:
         pdf.set_font("helvetica", "", 9)
-        pdf.cell(0, 6, f"Se detectaron {len(df_btd)} variantes en el gen BTD:", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6, _sanitizar_pdf(f"Se detectaron {len(df_btd)} variantes en el gen BTD:"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("helvetica", "B", 8)
         hs = FontFace(emphasis="BOLD", color=255, fill_color=(200, 0, 0))
-        with pdf.table(headings_style=hs, text_align=("CENTER",)*6,
-                       line_height=6, width=270,
-                       col_widths=(25, 30, 25, 60, 60, 70)) as t:
+        with pdf.table(
+            headings_style=hs,
+            text_align=("CENTER",) * 6,
+            line_height=6,
+            width=270,
+            col_widths=(25, 30, 25, 60, 60, 70)
+        ) as t:
             h = t.row()
-            for x in ["Posición", "Cambio", "Genotipo", "Clasificación ClinVar",
-                      "Estado de reporte", "Acción clínica"]:
-                h.cell(x)
+            for x in ["Posición", "Cambio", "Genotipo", "Clasificación ClinVar", "Estado de reporte", "Acción clínica"]:
+                h.cell(_sanitizar_pdf(x))
             for _, row in df_btd.iterrows():
                 r = t.row()
-                r.cell(str(row.get("Posición", "")))
-                r.cell(str(row.get("Cambio", "")))
-                r.cell(str(row.get("Genotipo", "")))
-                r.cell(str(row.get("Clasificación", "")))
-                r.cell(str(row.get("Estado reporte", "")))
-                r.cell(str(row.get("Acción clínica", "")))
+                r.cell(_sanitizar_pdf(row.get("Posición", "")))
+                r.cell(_sanitizar_pdf(row.get("Cambio", "")))
+                r.cell(_sanitizar_pdf(row.get("Genotipo", "")))
+                r.cell(_sanitizar_pdf(row.get("Clasificación", "")))
+                r.cell(_sanitizar_pdf(row.get("Estado reporte", "")))
+                r.cell(_sanitizar_pdf(row.get("Acción clínica", "")))
     else:
         pdf.set_font("helvetica", "I", 10)
-        pdf.cell(0, 6, "No se detectaron variantes en el gen BTD.", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6, _sanitizar_pdf("No se detectaron variantes en el gen BTD."), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(7)
 
-    # --- Otros genes ACMG SF ---
+    # --- Sección 2: Otros genes ACMG SF ---
     pdf.set_font("helvetica", "B", 14)
     pdf.set_text_color(0, 86, 179)
-    pdf.cell(0, 10, "2. HALLAZGOS SECUNDARIOS REPORTABLES — OTROS GENES ACMG SF v3.3", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(
+        0, 10,
+        _sanitizar_pdf("2. HALLAZGOS SECUNDARIOS REPORTABLES - OTROS GENES ACMG SF v3.3"),
+        new_x="LMARGIN", new_y="NEXT"
+    )
     pdf.set_text_color(0, 0, 0)
 
     if df_otros is not None and not df_otros.empty:
         pdf.set_font("helvetica", "B", 8)
         hs = FontFace(emphasis="BOLD", color=255, fill_color=(0, 86, 179))
-        with pdf.table(headings_style=hs, text_align=("CENTER",)*6,
-                       line_height=6, width=270,
-                       col_widths=(30, 25, 30, 25, 75, 85)) as t:
+        with pdf.table(
+            headings_style=hs,
+            text_align=("CENTER",) * 6,
+            line_height=6,
+            width=270,
+            col_widths=(30, 25, 30, 25, 75, 85)
+        ) as t:
             h = t.row()
             for x in ["Gen", "Posición", "Cambio", "Genotipo", "Patología", "Tratamiento"]:
-                h.cell(x)
+                h.cell(_sanitizar_pdf(x))
             for _, row in df_otros.iterrows():
                 r = t.row()
-                r.cell(str(row.get("Gen", "")))
-                r.cell(str(row.get("Posición", "")))
-                r.cell(str(row.get("Cambio", "")))
-                r.cell(str(row.get("Genotipo", "")))
-                r.cell(str(row.get("Patología", "")))
-                r.cell(str(row.get("Tratamiento", "")))
+                r.cell(_sanitizar_pdf(row.get("Gen", "")))
+                r.cell(_sanitizar_pdf(row.get("Posición", "")))
+                r.cell(_sanitizar_pdf(row.get("Cambio", "")))
+                r.cell(_sanitizar_pdf(row.get("Genotipo", "")))
+                r.cell(_sanitizar_pdf(row.get("Patología", "")))
+                r.cell(_sanitizar_pdf(row.get("Tratamiento", "")))
     else:
         pdf.set_font("helvetica", "I", 10)
-        pdf.cell(0, 6, "No se detectaron otros hallazgos secundarios reportables.", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6, _sanitizar_pdf("No se detectaron otros hallazgos secundarios reportables."), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(7)
 
-    # --- Portadores ---
+    # --- Sección 3: Portadores ---
     if df_portadores is not None and not df_portadores.empty:
         pdf.set_font("helvetica", "B", 14)
-        pdf.cell(0, 10, "3. PORTADORES EN GENES RECESIVOS (no son hallazgos secundarios)", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(
+            0, 10,
+            _sanitizar_pdf("3. PORTADORES EN GENES RECESIVOS (no son hallazgos secundarios)"),
+            new_x="LMARGIN", new_y="NEXT"
+        )
         pdf.set_font("helvetica", "B", 8)
         hs = FontFace(emphasis="BOLD", color=255, fill_color=(120, 120, 120))
-        with pdf.table(headings_style=hs, text_align=("CENTER",)*5,
-                       line_height=6, width=270,
-                       col_widths=(30, 25, 30, 25, 160)) as t:
+        with pdf.table(
+            headings_style=hs,
+            text_align=("CENTER",) * 5,
+            line_height=6,
+            width=270,
+            col_widths=(30, 25, 30, 25, 160)
+        ) as t:
             h = t.row()
             for x in ["Gen", "Posición", "Cambio", "Genotipo", "Nota"]:
-                h.cell(x)
+                h.cell(_sanitizar_pdf(x))
             for _, row in df_portadores.iterrows():
                 r = t.row()
-                r.cell(str(row.get("Gen", "")))
-                r.cell(str(row.get("Posición", "")))
-                r.cell(str(row.get("Cambio", "")))
-                r.cell(str(row.get("Genotipo", "")))
-                r.cell(str(row.get("Nota", "")))
+                r.cell(_sanitizar_pdf(row.get("Gen", "")))
+                r.cell(_sanitizar_pdf(row.get("Posición", "")))
+                r.cell(_sanitizar_pdf(row.get("Cambio", "")))
+                r.cell(_sanitizar_pdf(row.get("Genotipo", "")))
+                r.cell(_sanitizar_pdf(row.get("Nota", "")))
         pdf.ln(7)
 
     pdf.set_font("helvetica", "I", 8)
-    pdf.cell(0, 10,
-             "Reporte generado por NOVARCEL GENOMA v2. Prototipo en validación. No reemplaza el diagnóstico médico profesional.",
-             align="C")
+    pdf.cell(
+        0, 10,
+        _sanitizar_pdf("Reporte generado por NOVARCEL GENOMA v2. Prototipo en validación. No reemplaza el diagnóstico médico profesional."),
+        align="C"
+    )
     return bytes(pdf.output())
 
 # --- 7. BARRA LATERAL ---
@@ -468,6 +566,34 @@ modo = st.sidebar.radio(
 if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
     st.subheader("Análisis de Archivo VCF — Hallazgos Secundarios ACMG SF v3.3")
     st.markdown("**Gen prioritario: BTD (Deficiencia de Biotinidasa) — AR tratable con biotina oral**")
+
+    # Botón auxiliar para descargar VCF sintético de prueba con BTD real en GRCh38
+    with st.expander("🧪 ¿Necesitas un archivo de prueba con BTD? Descargar VCF sintético de validación"):
+        st.caption(
+            "Incluye 2 variantes patogénicas conocidas de BTD en GRCh38 (chr3:15686963 C>G / c.1330G>C y "
+            "chr3:15686681 G>A / c.1612C>T) + las 4 variantes fundadoras ecuatorianas (NAGLU, ATP7B x2, GHR)."
+        )
+        vcf_prueba = """##fileformat=VCFv4.2
+##source=NOVARCEL_GENOMA_V2_VALIDACION
+##contig=<ID=chr3,length=198295559>
+##contig=<ID=chr5,length=181538259>
+##contig=<ID=chr13,length=114364328>
+##contig=<ID=chr17,length=83257441>
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSAMPLE_ANON
+chr3\t15686963\t.\tC\tG\t99\tPASS\tAF=0.0005\tGT\t0/1
+chr3\t15686681\t.\tG\tA\t99\tPASS\tAF=0.0001\tGT\t0/1
+chr17\t42543493\t.\tT\tC\t99\tPASS\tAF=0.00005\tGT\t1/1
+chr13\t51958367\t.\tC\tCC\t99\tPASS\tAF=0.0001\tGT\t0/1
+chr13\t51960256\t.\tA\tAAT\t99\tPASS\tAF=0.0001\tGT\t0/1
+chr5\t42699978\t.\tG\tA\t99\tPASS\tAF=0.00005\tGT\t1/1
+"""
+        st.download_button(
+            label="⬇️ Descargar VALIDACION_BTD.txt",
+            data=vcf_prueba.encode("utf-8"),
+            file_name="VALIDACION_BTD.txt",
+            mime="text/plain"
+        )
 
     uploaded_file = st.file_uploader(
         "Elige un archivo VCF (.vcf, .vcf.gz, .txt)",
@@ -514,7 +640,6 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
             if not gen:
                 continue
 
-            # Filtro de frecuencia (INFO/AF) — solo si el campo existe
             info_field = parts[7] if len(parts) > 7 else ""
             af = extraer_af_info(info_field)
             if af is not None and af > FRECUENCIA_MAX:
@@ -539,7 +664,7 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
         )
 
         if not variantes_por_gen:
-            st.warning("No se detectaron variantes en genes ACMG SF v3.3.")
+            st.warning("No se detectaron variantes dentro de las regiones de genes ACMG SF v3.3.")
         else:
             btd_encontradas = []
             otros_reportables = []
@@ -554,21 +679,19 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
                 for i, v in enumerate(vars_a_analizar):
                     gt_texto = interpretar_gt(v["GT"])
 
-                    # Verificar variante local conocida (enriquecimiento Ecuador)
-                    es_local = False
-                    nota_local = ""
-                    if "local_variants" in info:
-                        for lv in info["local_variants"]:
-                            if lv["pos"] == v["Posición"] and lv["ref"].upper() == v["Ref"].upper():
-                                es_local = True
-                                nota_local = f"Variante local conocida: {lv['name']} ({lv['region']})"
-                                break
+                    lv, nota_local = coincide_variante_local(v["Posición"], v["Ref"], v["Alt"], info)
+                    es_local = lv is not None
 
                     clasificacion, review, count = consultar_clinvar(
                         v["Cromosoma"], v["Posición"], v["Ref"], v["Alt"]
                     )
-                    if es_local and clasificacion in ("No reportada", "Sin clasificación clínica",
-                                                      "Significado incierto", "Clasificación conflictiva"):
+                    if es_local and clasificacion in (
+                        "No reportada",
+                        "Sin clasificación clínica",
+                        "Significado incierto",
+                        "Clasificación conflictiva",
+                        "Error de consulta",
+                    ):
                         clasificacion = "Patogénica (conocimiento local Ecuador)"
 
                     variantes_clasificadas.append({
@@ -585,13 +708,13 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
                         "tratamiento": info.get("treatment", "N/A")
                     })
                     progress_bar.progress((i + 1) / len(vars_a_analizar))
-                    time.sleep(0.1)
+                    time.sleep(0.05)
 
                 evaluacion = evaluar_reporte(gen, info, variantes_clasificadas)
 
                 if gen == "BTD":
-                    # BTD se muestra siempre (incluso portadores)
                     for v in variantes_clasificadas:
+                        es_rep = bool(evaluacion and evaluacion["reportable"])
                         btd_encontradas.append({
                             "Gen": "BTD",
                             "Posición": v["Posición"],
@@ -599,24 +722,27 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
                             "Genotipo": v["Genotipo"],
                             "Clasificación": v["clasificacion"],
                             "Estado reporte": (
-                                "REPORTABLE — Hallazgo secundario"
-                                if evaluacion and evaluacion["reportable"]
-                                else "Portador — no reportable como hallazgo secundario"
+                                "REPORTABLE - Hallazgo secundario"
+                                if es_rep
+                                else "Portador - no reportable como hallazgo secundario"
                             ),
                             "Acción clínica": (
                                 info.get("treatment", "N/A")
-                                if evaluacion and evaluacion["reportable"]
+                                if es_rep
                                 else "Consejo genético de portador"
                             )
                         })
                 elif evaluacion and evaluacion["reportable"]:
                     for v in evaluacion["variantes"]:
+                        patologia_mostrar = info["pathology"]
+                        if v.get("nota_local"):
+                            patologia_mostrar = f"{patologia_mostrar} [{v['nota_local']}]"
                         otros_reportables.append({
                             "Gen": gen,
                             "Posición": v["Posición"],
                             "Cambio": v["Cambio"],
                             "Genotipo": v["Genotipo"],
-                            "Patología": info["pathology"],
+                            "Patología": patologia_mostrar,
                             "Tratamiento": info.get("treatment", "N/A")
                         })
                 elif evaluacion and not evaluacion["reportable"]:
@@ -626,10 +752,9 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
                             "Posición": v["Posición"],
                             "Cambio": v["Cambio"],
                             "Genotipo": v["Genotipo"],
-                            "Nota": f"Portador de {info['pathology']} — {v['clasificacion']}"
+                            "Nota": f"Portador de {info['pathology']} - {v['clasificacion']}"
                         })
 
-            # --- Resultados en pantalla ---
             df_btd = pd.DataFrame(btd_encontradas) if btd_encontradas else None
             df_otros = pd.DataFrame(otros_reportables) if otros_reportables else None
             df_portadores = pd.DataFrame(portadores) if portadores else None
@@ -645,12 +770,16 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
                         f"Acción: iniciar biotina oral 5-20 mg/día según protocolo clínico."
                     )
                 else:
-                    st.info(
+                    st.warning(
                         "Se detectaron variantes en BTD pero no cumplen la regla AR "
                         "(2 P/LP o 1 homocigoto P/LP). Se reporta como portador."
                     )
             else:
-                st.info("No se detectaron variantes en el gen BTD.")
+                st.info(
+                    "No se detectaron variantes en el gen BTD en este archivo. "
+                    "Si estás usando el archivo de validación antiguo de NOVARCEL (NAGLU/ATP7B/GHR), "
+                    "descarga arriba el archivo **VALIDACION_BTD.txt** para probar el escenario BTD."
+                )
 
             st.markdown("### 🎯 2. HALLAZGOS SECUNDARIOS REPORTABLES — OTROS GENES ACMG SF v3.3")
             if df_otros is not None and not df_otros.empty:
@@ -662,7 +791,6 @@ if modo == "📂 Analizar Archivo VCF (BTD + ACMG SF)":
                 with st.expander(f"👥 3. Portadores en genes recesivos ({len(df_portadores)}) — no son hallazgos secundarios"):
                     st.dataframe(df_portadores, use_container_width=True)
 
-            # --- PDF ---
             meta = {
                 "sha256": sha256,
                 "total_variantes": total_variantes,
