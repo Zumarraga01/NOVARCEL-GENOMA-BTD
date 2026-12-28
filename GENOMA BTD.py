@@ -74,7 +74,7 @@ REFSEQ_GRCH38 = {
 ACMG_SF_GENES = {
     "BTD": {"chr": "3", "start": 15601340, "end": 15722311, "inheritance": "AR",
             "pathology": "Deficiencia de Biotinidasa", "is_primary": True,
-            "treatment": "INICIAR BIOTINA ORAL 5-20 mg/día (profunda) o 5 mg/semana (parcial) + confirmación enzimática urgente"},
+            "treatment": "INICIAR BIOTINA ORAL 5-10 mg/día (profunda) o 2.5-10 mg/día (parcial), según médico + confirmación enzimática urgente"},
     "GAA": {"chr": "17", "start": 80100000, "end": 80123000, "inheritance": "AR",
             "pathology": "Enfermedad de Pompe", "treatment": "Terapia de reemplazo enzimático"},
     "OTC": {"chr": "X", "start": 38349000, "end": 38430000, "inheritance": "XL",
@@ -231,7 +231,30 @@ ACMG_SF_GENES = {
             "pathology": "Feocromocitoma", "treatment": "Vigilancia endocrina"},
     "TMEM127": {"chr": "2", "start": 96258000, "end": 96276000, "inheritance": "AD",
                 "pathology": "Feocromocitoma", "treatment": "Vigilancia endocrina"},
+    "ATP7B": {"chr": "", "start": 0, "end": 0, "inheritance": "AR", "pathology": "Enfermedad de Wilson", "treatment": "Evaluación por especialista"},
+    "ABCD1": {"chr": "", "start": 0, "end": 0, "inheritance": "XL", "pathology": "Adrenoleucodistrofia ligada al X", "treatment": "Evaluación por especialista"},
+    "CYP27A1": {"chr": "", "start": 0, "end": 0, "inheritance": "AR", "pathology": "Xantomatosis cerebrotendinosa", "treatment": "Evaluación por especialista"},
+    "CACNA1S": {"chr": "", "start": 0, "end": 0, "inheritance": "AD", "pathology": "Hipertermia maligna", "treatment": "Evaluación por especialista"},
+    "TNNC1": {"chr": "", "start": 0, "end": 0, "inheritance": "AD", "pathology": "Miocardiopatía", "treatment": "Evaluación por especialista"},
 }
+
+@st.cache_data(ttl=86400, show_spinner="Cargando coordenadas GRCh38...")
+def coordenadas_ensembl(genes):
+    r = requests.post("https://rest.ensembl.org/lookup/symbol/homo_sapiens",
+                      json={"symbols": list(genes)}, headers={"Accept": "application/json"}, timeout=30)
+    r.raise_for_status()
+    d = r.json()
+    faltan = [g for g in genes if g not in d]
+    if faltan:
+        raise ValueError(f"Sin coordenadas: {faltan}")
+    return {g: (d[g]["seq_region_name"], d[g]["start"], d[g]["end"]) for g in genes}
+
+try:
+    for _g, (_c, _a, _b) in coordenadas_ensembl(tuple(ACMG_SF_GENES)).items():
+        ACMG_SF_GENES[_g].update(chr=_c, start=max(1, _a - 5000), end=_b + 5000)
+except Exception as e:
+    st.error(f"No se pudieron cargar las coordenadas de Ensembl: {e}")
+    st.stop()
 
 # ============================== 3. UTILITIES ==================================
 def _sanit(text):
@@ -275,25 +298,22 @@ def normalize_indel(ref, alt):
     ref, alt = ref.upper(), alt.upper()
     while len(ref) > 1 and len(alt) > 1 and ref[-1] == alt[-1]:
         ref, alt = ref[:-1], alt[:-1]
-    while len(ref) > 1 and len(alt) > 1 and ref[0] == alt[0]:
-        ref, alt = ref[1:], alt[1:]
     return ref, alt
 
 def split_multiallelic(alt_field, gt_field):
     alts = alt_field.split(",")
-    if len(alts) == 1:
-        return [(alt_field, gt_field)]
-    gt_clean = gt_field.replace("|", "/")
-    alleles = set()
-    for tok in gt_clean.split("/"):
-        if tok.isdigit() and int(tok) > 0:
-            alleles.add(int(tok))
+    tokens = gt_field.replace("|", "/").split("/")
     out = []
     for idx, a in enumerate(alts, start=1):
-        if idx in alleles:
-            sub_gt = "1/1" if gt_clean.count(str(idx)) >= 2 else "0/1"
-            out.append((a, sub_gt))
-    return out if out else [(alts[0], "0/1")]
+        k = str(idx)
+        if len(alts) > 1 and k not in tokens:
+            continue
+        sub = gt_field if len(alts) == 1 else ("1/1" if tokens.count(k) >= 2 else "0/1")
+        hap = None
+        if "|" in gt_field and tokens.count(k) == 1:
+            hap = tokens.index(k)
+        out.append((a, sub, hap))
+    return out
 
 def extraer_af_info(info_field):
     for item in info_field.split(";"):
@@ -388,85 +408,61 @@ def _stars_from_review(review):
         return 1
     return 0
 
+def coincide_spdi(spdi, pos, ref, alt):
+    try:
+        _, s0, r, a = spdi.split(":")
+        s0 = int(s0)
+    except ValueError:
+        return False
+    p, ref, alt = int(pos) - 1, ref.upper(), alt.upper()
+    while ref and alt and ref[0] == alt[0]:
+        p, ref, alt = p + 1, ref[1:], alt[1:]
+    i = p - s0
+    if i < 0 or i + len(ref) > len(r) or r[i:i + len(ref)] != ref:
+        return False
+    return r[:i] + alt + r[i + len(ref):] == a
+
+def _ncbi_json(endpoint, **params):
+    params.update(db="clinvar", retmode="json", tool="NovarcelGenoma3", email=API_EMAIL)
+    if NCBI_API_KEY:
+        params["api_key"] = NCBI_API_KEY
+    r = _retry_get(f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/{endpoint}.fcgi", params)
+    if r is None or r.status_code != 200:
+        raise ConnectionError("ClinVar no disponible")
+    d = r.json()
+    if "error" in d or ("result" not in d and "esearchresult" not in d):
+        raise ConnectionError("Respuesta inválida de ClinVar")
+    return d
+
 @st.cache_data(show_spinner=False, max_entries=2000)
-def consultar_clinvar(crom, pos, ref, alt, vid=""):
-    crom = str(crom).replace("chr", "").upper()
-    ref_u, alt_u = ref.upper(), alt.upper()
-    pos_s = str(pos)
-    vid_c = (vid or "").strip().lower()
-
-    q = vid_c if vid_c.startswith("rs") else f"chr{crom}:g.{pos_s}{ref_u}>{alt_u}"
-    r = _retry_get("https://myvariant.info/v1/query",
-                   {"q": q, "assembly": "hg38", "size": 3})
-    if r is not None:
-        for hit in r.json().get("hits", []):
-            h_ref = (hit.get("ref") or "").upper()
-            h_alt = (hit.get("alt") or "").upper()
-            if h_ref and h_alt and (h_ref != ref_u or h_alt != alt_u):
+def _clinvar(crom, pos, ref, alt):
+    term = f"{crom}[chr] AND {int(pos)}:{int(pos) + len(ref)}[chrpos]"
+    ids = _ncbi_json("esearch", term=term, retmax=100)["esearchresult"]["idlist"]
+    if ids:
+        res = _ncbi_json("esummary", id=",".join(ids))["result"]
+        for uid in ids:
+            item = res.get(uid, {})
+            if not any(coincide_spdi(v.get("canonical_spdi", ""), pos, ref, alt)
+                       for v in item.get("variation_set", [])):
                 continue
-            cv = hit.get("clinvar", {})
-            desc = ""
-            if isinstance(cv, dict):
-                germ = cv.get("germline", {})
-                if isinstance(germ, dict):
-                    desc = germ.get("classification", "") or ""
-                if not desc:
-                    desc = cv.get("germline_classification", "") or ""
-            c = _classify_text(desc)
+            germ = item.get("germline_classification") or {}
+            review = germ.get("review_status", "")
+            c = _classify_text(germ.get("description", ""))
             if c:
-                return c, "MyVariant/ClinVar", 2, "MyVariant.info", 1
-
-    terms = []
-    if vid_c.startswith("rs"):
-        terms.append(f"{vid_c}[rs]")
-    if crom in REFSEQ_GRCH38:
-        terms.append(f"{REFSEQ_GRCH38[crom]}:g.{pos_s}{ref_u}>{alt_u}")
-    terms.append(f"{crom}[chr] AND {pos_s}[chrpos]")
-    for term in terms:
-        params = {"db": "clinvar", "term": term, "retmode": "json",
-                  "retmax": 5, "tool": "NovarcelGenoma3", "email": API_EMAIL}
-        if NCBI_API_KEY:
-            params["api_key"] = NCBI_API_KEY
-        r = _retry_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi", params)
-        if r is None:
-            continue
-        try:
-            data = r.json()
-            ids = data.get("esearchresult", {}).get("idlist", [])
-            if not ids:
-                continue
-            params2 = {"db": "clinvar", "id": ",".join(ids[:5]),
-                       "retmode": "json", "tool": "NovarcelGenoma3", "email": API_EMAIL}
-            if NCBI_API_KEY:
-                params2["api_key"] = NCBI_API_KEY
-            sr = _retry_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", params2)
-            if sr is None:
-                continue
-            for item_id in ids[:5]:
-                res = sr.json().get("result", {}).get(item_id, {})
-                r_ref = (res.get("ref") or "").upper()
-                r_alt = (res.get("alt") or "").upper()
-                if r_ref and r_alt and (r_ref != ref_u or r_alt != alt_u):
-                    continue
-                germ = res.get("germline_classification", {}) or {}
-                desc = germ.get("description", "") or ""
-                review = germ.get("review_status", "") or ""
-                if not desc:
-                    cs = res.get("clinical_significance", {})
-                    if isinstance(cs, dict):
-                        desc = cs.get("description", "") or ""
-                c = _classify_text(desc)
-                if c:
-                    return c, review or "ClinVar", _stars_from_review(review), "NCBI ClinVar", len(ids)
-        except Exception:
-            continue
+                return c, review, _stars_from_review(review), "NCBI ClinVar", 1
     return "No reportada", "Sin datos", 0, "N/A", 0
+
+def consultar_clinvar(crom, pos, ref, alt, vid=""):
+    try:
+        return _clinvar(str(crom).replace("chr", "").upper(), pos, ref, alt)
+    except Exception:
+        return "Error de consulta", "No evaluado", 0, "Error", 0
 
 @st.cache_data(show_spinner=False, max_entries=2000)
 def consultar_gnomad_af(crom, pos, ref, alt):
     crom = str(crom).replace("chr", "")
     try:
-        q = f"chr{crom}-{pos}-{ref}-{alt}"
+        q = f"chr{crom}:g.{pos}{ref}>{alt}"
         r = _retry_get("https://myvariant.info/v1/query",
                        {"q": q, "assembly": "hg38", "fields": "gnomad_genome.af.af,gnomad_exome.af.af"})
         if r is not None:
@@ -564,6 +560,9 @@ def buscar_variantes_clinvar_gen(gen):
         return [], 0
 
 # ============================== 5. ACMG RULE ENGINE ===========================
+def es_d444h(v):
+    return (str(v.get("Posición")), v.get("Ref"), v.get("Alt")) == ("15645186", "G", "C")
+
 def evaluar_reporte(gen, info, variantes):
     if not variantes:
         return None
@@ -586,17 +585,23 @@ def evaluar_reporte(gen, info, variantes):
 
     if inh == "AR":
         homs = [v for v in p_lp if v.get("Genotipo") == "Homocigoto afectado"]
+        if gen == "BTD" and homs and all(es_d444h(v) for v in homs):
+            return {"reportable": False, "razon": "D444H homocigoto: no se espera deficiencia; confirmar actividad enzimática", "variantes": homs}
         if homs:
             return {"reportable": True, "razon": "AR homocigoto P/LP", "variantes": p_lp}
         hets = [v for v in p_lp if v.get("Genotipo") == "Heterocigoto portador"]
         if len(hets) >= 2:
-            ps_sets = {v.get("ps", "") for v in hets if v.get("ps")}
-            if len(ps_sets) >= 2:
-                return {"reportable": True, "razon": "AR heterocigoto compuesto (PS distintos -> trans)", "variantes": hets}
-            elif len(ps_sets) == 1:
-                return {"reportable": False, "razon": "AR dos het con mismo PS (posible cis) - confirmar faseo", "variantes": hets}
-            else:
-                return {"reportable": True, "razon": "AR heterocigoto compuesto probable (sin faseo - confirmar)", "variantes": hets, "warning": "sin_phase_set"}
+            pares = [(a, b) for i, a in enumerate(hets) for b in hets[i + 1:]]
+            def fase(a, b):
+                if a.get("HAP") is None or b.get("HAP") is None or a.get("PS") != b.get("PS"):
+                    return "desconocida"
+                return "trans" if a["HAP"] != b["HAP"] else "cis"
+            fases = [fase(a, b) for a, b in pares]
+            if "trans" in fases:
+                return {"reportable": True, "razon": "AR heterocigoto compuesto en trans", "variantes": hets}
+            if all(f == "cis" for f in fases):
+                return {"reportable": False, "razon": "Variantes en cis (portador)", "variantes": hets}
+            return {"reportable": False, "razon": "Posible compuesto: fase desconocida, confirmar", "variantes": hets}
         if len(hets) == 1:
             return {"reportable": False, "razon": "AR 1 P/LP (portador)", "variantes": hets}
 
@@ -659,7 +664,7 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
     pdf.cell(0, 6, _sanit("Creado por Marcelo Zumarraga - Ecuador"), new_x="LMARGIN", new_y="NEXT")
     if meta:
         pdf.cell(0, 6, _sanit(f"Hash SHA-256: {meta.get('sha256','')[:32]}..."), new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 6, _sanit(f"Panel: {len(ACMG_SF_GENES)} genes ACMG SF v3.3 implementados"), new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(0, 6, _sanit(f"Panel: {len(ACMG_SF_GENES)} genes ACMG SF v3.3"), new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 6, _sanit(
             f"Total: {meta.get('total_variantes',0)} | En ACMG: {meta.get('en_acmg',0)} | "
             f"Analizadas: {meta.get('analizadas',0)}"
@@ -827,8 +832,7 @@ if modo == "📂 Analizar VCF (BTD + ACMG)":
 ##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">
 ##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
 #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSAMPLE_ANON
-chr3\t15686701\trs28934601\tG\tA\t99\tPASS\tAF=0.0001\tGT:DP:AD:GQ\t1/1:45:0,45:99
-chr3\t15686983\trs13078881\tC\tG\t99\tPASS\tAF=0.0150\tGT:DP:AD:GQ\t0/1:32:16,16:99
+chr3\t15645186\trs13078881\tG\tC\t99\tPASS\tAF=0.0300\tGT:DP:AD:GQ\t0/1:32:16,16:99
 chr3\t15687010\t.\tA\tG\t99\tPASS\tAF=0.2500\tGT:DP:AD:GQ\t0/1:40:20,20:99
 chr3\t15687050\t.\tT\tC\t99\tPASS\tAF=0.0002\tGT:DP:AD:GQ\t0/1:3:2,1:12
 chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
@@ -944,7 +948,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 af_filtered_count += 1
                 continue
 
-            for alt_single, gt_sub in split_multiallelic(alt_field, gt_str):
+            for alt_single, gt_sub, hap in split_multiallelic(alt_field, gt_str):
                 ref_n, alt_n = normalize_indel(ref, alt_single)
                 gt_texto = interpretar_gt(gt_sub)
                 qc_txt, dp_v, vaf_v, gq_v = evaluar_qc(gt_texto, dp_val, gq_val, ad_val)
@@ -955,7 +959,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                     "Cromosoma": chrom, "Posición": str(pos), "ID": vid,
                     "Ref": ref_n, "Alt": alt_n, "GT": gt_sub, "GT_texto": gt_texto,
                     "DP": dp_val, "GQ": gq_val, "AD": ad_val,
-                    "VAF": vaf_v, "QC": qc_txt, "PS": ps_val,
+                    "VAF": vaf_v, "QC": qc_txt, "PS": ps_val, "HAP": hap,
                     "AF_INFO": af
                 })
                 total_acmg += 1
@@ -1028,6 +1032,12 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 time.sleep(0.02)
             pb.empty()
 
+            errores = sum(v["clasificacion"] == "Error de consulta" for v in clasificadas)
+            if errores:
+                msg = f"{gen}: {errores} variantes NO EVALUADAS (falló ClinVar). Repetir el análisis."
+                warnings_list.append(msg)
+                st.error(msg)
+
             evaluacion = evaluar_reporte(gen, info, clasificadas)
 
             if gen == "BTD":
@@ -1053,8 +1063,8 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                         estado = f"NO REPORTABLE INDIVIDUALMENTE ({v['clasificacion']})"
                         accion = "Interpretar en contexto del gen"
                     elif not es_rep and es_plp:
-                        estado = "PORTADOR - NO REPORTABLE (requiere 2 P/LP o 1 homocigoto)"
-                        accion = "Consejo genético de portador"
+                        estado = f"NO REPORTABLE - {evaluacion['razon']}"
+                        accion = "Consejo genético / confirmación"
                     else:
                         estado = f"NO REPORTABLE ({v['clasificacion']})"
                         accion = "Sin acción clínica"
@@ -1078,7 +1088,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                     portadores.append({
                         "Gen": gen, "Posición": v["Posición"], "Cambio": v["cambio"],
                         "Genotipo": v["Genotipo"], "QC": v["qc"],
-                        "Nota": f"Portador — {v['clasificacion']}"
+                        "Nota": f"{evaluacion['razon']} - {v['clasificacion']}"
                     })
 
         df_btd = pd.DataFrame(btd_encontradas) if btd_encontradas else None
@@ -1139,31 +1149,11 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
         st.markdown("### ⏱️ Métricas formales de rendimiento")
         st.json(metricas)
 
-        # --- BENCHMARK ---
-        bench = pd.DataFrame([
-            {"Herramienta": "NOVARCEL v3.1", "Tiempo_s": round(t_total, 3),
-             "RAM_MB": ram.get("proc_maxrss_mb"), "Interfaz": "Web (Streamlit)",
-             "Variantes_BTD": len(btd_encontradas),
-             "Reporte_ACMG": len(otros_reportables),
-             "QC": "Sí (DP/GQ/VAF/FILTER)", "gnomAD_fallback": "Sí", "Phasing": "Sí (PS)"},
-            {"Herramienta": "Ensembl VEP", "Tiempo_s": "N/A (BD 15-25 GB)",
-             "RAM_MB": ">=4096", "Interfaz": "CLI/REST", "Variantes_BTD": "Anota todas",
-             "Reporte_ACMG": "Requiere post-proc", "QC": "Parcial", "gnomAD_fallback": "Sí", "Phasing": "No"},
-            {"Herramienta": "ANNOVAR", "Tiempo_s": "~5-30 s/muestra",
-             "RAM_MB": ">=2048", "Interfaz": "CLI Perl", "Variantes_BTD": "Anota todas",
-             "Reporte_ACMG": "Requiere script", "QC": "Parcial", "gnomAD_fallback": "Sí", "Phasing": "No"},
-            {"Herramienta": "Exomiser", "Tiempo_s": "Minutos (HPO)",
-             "RAM_MB": ">=8192", "Interfaz": "CLI Java", "Variantes_BTD": "Prioriza fenotipo",
-             "Reporte_ACMG": "Limitado", "QC": "Parcial", "gnomAD_fallback": "Sí", "Phasing": "No"},
-        ])
-        st.markdown("### 🧪 Benchmark comparativo")
-        st.dataframe(bench, use_container_width=True)
-
         meta = {"sha256": sha256, "total_variantes": total_vars,
                 "en_acmg": total_acmg, "analizadas": sum(len(v) for v in variantes_por_gen.values())}
 
         pdf_bytes = generar_pdf(df_btd, df_otros, df_port, meta=meta,
-                                metricas=metricas, bench_df=bench, warnings=warnings_list)
+                                metricas=metricas, warnings=warnings_list)
 
         # Guardar track del VCF para el visor IGV global
         uploaded.seek(0)
