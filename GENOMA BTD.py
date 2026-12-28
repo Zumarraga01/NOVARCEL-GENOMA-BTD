@@ -1,5 +1,5 @@
 # =============================================================================
-# NOVARCEL GENOMA v3 — ACMG SF v3.3 + BTD (expanded panel, QC, gnomAD, phasing)
+# NOVARCEL GENOMA v3.1 — ACMG SF v3.3 + BTD (corrección KeyError + buscador real + gráfico)
 # =============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -28,31 +28,27 @@ except ImportError:
     HAS_PSUTIL = False
 
 # ============================== 1. CONFIG =====================================
-st.set_page_config(page_title="NOVARCEL GENOMA v3 - BTD", page_icon="🧬", layout="wide")
+st.set_page_config(page_title="NOVARCEL GENOMA v3.1 - BTD", page_icon="🧬", layout="wide")
 
-# Quality thresholds (clinical call QC)
 MIN_DP = 10
 MIN_GQ = 20
 MIN_VAF_HET = 0.20
 MIN_VAF_HOM = 0.80
 REQUIRE_PASS_FILTER = True
 FRECUENCIA_MAX = 0.05
-MIN_CLINVAR_STARS = 1          # 1-4; ignore classifications with 0 stars
+MIN_CLINVAR_STARS = 1
 
-# Safety limits
 MAX_FILE_MB = 500
 MAX_LINEAS_VCF = 10_000_000
 MAX_VARIANTES_POR_GEN = 200
-HASH_CHUNK_SIZE = 1024 * 1024  # 1 MB streaming hash
+HASH_CHUNK_SIZE = 1024 * 1024
 
-# API
 NCBI_API_KEY = os.getenv("NCBI_API_KEY", "")
 API_EMAIL = os.getenv("NCBI_EMAIL", "marcelozumarraga01@gmail.com")
 API_TIMEOUT = 15
 API_MAX_RETRIES = 3
 API_BACKOFF_BASE = 0.5
 
-# GRCh38 contig lengths (build verification)
 GRCH38_CONTIG_LENGTHS = {
     "1": 248956422, "2": 242193529, "3": 198295559, "4": 190214555,
     "5": 181538259, "6": 170805979, "7": 159345973, "8": 145138636,
@@ -75,10 +71,7 @@ REFSEQ_GRCH38 = {
 }
 
 # ============================== 2. ACMG SF v3.3 PANEL =========================
-# ~70 genes. Coordinates are gene-level bounds (GRCh38); verify against official
-# ACMG v3.3 supplemental table before clinical use.
 ACMG_SF_GENES = {
-    # Metabolic
     "BTD": {"chr": "3", "start": 15601340, "end": 15722311, "inheritance": "AR",
             "pathology": "Deficiencia de Biotinidasa", "is_primary": True,
             "treatment": "INICIAR BIOTINA ORAL 5-20 mg/día (profunda) o 5 mg/semana (parcial) + confirmación enzimática urgente"},
@@ -94,8 +87,6 @@ ACMG_SF_GENES = {
             "pathology": "Enfermedad de Fabry", "treatment": "TRT / chaperona"},
     "RPE65": {"chr": "1", "start": 68426000, "end": 68535000, "inheritance": "AR",
               "pathology": "Distrofia retiniana RPE65", "treatment": "Terapia génica voretigene"},
-
-    # Cardiovascular
     "LDLR": {"chr": "19", "start": 11089000, "end": 11134000, "inheritance": "AD",
              "pathology": "Hipercolesterolemia Familiar (LDLR)", "treatment": "Estatinas, PCSK9i"},
     "APOB": {"chr": "2", "start": 21001000, "end": 21044000, "inheritance": "AD",
@@ -184,8 +175,6 @@ ACMG_SF_GENES = {
                "pathology": "HHT2", "treatment": "Vigilancia vascular"},
     "ENG": {"chr": "9", "start": 127815000, "end": 127860000, "inheritance": "AD",
             "pathology": "HHT1", "treatment": "Vigilancia vascular"},
-
-    # Cancer
     "BRCA1": {"chr": "17", "start": 43044295, "end": 43170245, "inheritance": "AD",
               "pathology": "Cáncer mama/ovario", "treatment": "Vigilancia intensiva, cirugía profiláctica"},
     "BRCA2": {"chr": "13", "start": 32315086, "end": 32400268, "inheritance": "AD",
@@ -256,7 +245,6 @@ def _sanit(text):
     return s.encode("latin-1", "replace").decode("latin-1")
 
 def stream_hash(file_obj):
-    """Streaming SHA-256 without loading whole file in RAM."""
     h = hashlib.sha256()
     file_obj.seek(0)
     while True:
@@ -284,7 +272,6 @@ def interpretar_gt(gt):
     return "No especificado"
 
 def normalize_indel(ref, alt):
-    """Basic left-trim / right-trim of common prefix/suffix."""
     ref, alt = ref.upper(), alt.upper()
     while len(ref) > 1 and len(alt) > 1 and ref[-1] == alt[-1]:
         ref, alt = ref[:-1], alt[:-1]
@@ -292,19 +279,10 @@ def normalize_indel(ref, alt):
         ref, alt = ref[1:], alt[1:]
     return ref, alt
 
-def is_frameshift(ref, alt):
-    """Heuristic: length difference not multiple of 3 = frameshift."""
-    if len(ref) == len(alt):
-        return False
-    diff = abs(len(alt) - len(ref))
-    return diff % 3 != 0
-
 def split_multiallelic(alt_field, gt_field):
-    """Split ALT=A,C into [(A,gtA),(C,gtC)] keeping only alt with GT>0."""
     alts = alt_field.split(",")
     if len(alts) == 1:
         return [(alt_field, gt_field)]
-    # For multiallelic GT like 1/2, keep both 1 and 2
     gt_clean = gt_field.replace("|", "/")
     alleles = set()
     for tok in gt_clean.split("/"):
@@ -313,7 +291,6 @@ def split_multiallelic(alt_field, gt_field):
     out = []
     for idx, a in enumerate(alts, start=1):
         if idx in alleles:
-            # Build sub-GT: 1/1 if it appears twice, else 0/1
             sub_gt = "1/1" if gt_clean.count(str(idx)) >= 2 else "0/1"
             out.append((a, sub_gt))
     return out if out else [(alts[0], "0/1")]
@@ -334,7 +311,6 @@ def detectar_sv(info_field):
     return False
 
 def evaluar_qc(gt_texto, dp, gq, ad):
-    """Return (status, dp, vaf, gq)."""
     vaf = None
     if ad and "," in str(ad):
         try:
@@ -401,7 +377,6 @@ def _classify_text(desc):
     return desc
 
 def _stars_from_review(review):
-    """Map ClinVar review status text to 0-4 stars."""
     r = (review or "").lower()
     if "practice guideline" in r:
         return 4
@@ -409,25 +384,22 @@ def _stars_from_review(review):
         return 3
     if "criteria provided, multiple" in r:
         return 2
-    if "criteria provided, single" in r:
+    if "criteria provided, single" in r or "criteria provided" in r:
         return 1
     return 0
 
 @st.cache_data(show_spinner=False, max_entries=2000)
 def consultar_clinvar(crom, pos, ref, alt, vid=""):
-    """Return (classification, review, stars, source, n_hits)."""
     crom = str(crom).replace("chr", "").upper()
     ref_u, alt_u = ref.upper(), alt.upper()
     pos_s = str(pos)
     vid_c = (vid or "").strip().lower()
 
-    # 1) MyVariant.info
     q = vid_c if vid_c.startswith("rs") else f"chr{crom}:g.{pos_s}{ref_u}>{alt_u}"
     r = _retry_get("https://myvariant.info/v1/query",
                    {"q": q, "assembly": "hg38", "size": 3})
     if r is not None:
         for hit in r.json().get("hits", []):
-            # REF/ALT verification
             h_ref = (hit.get("ref") or "").upper()
             h_alt = (hit.get("alt") or "").upper()
             if h_ref and h_alt and (h_ref != ref_u or h_alt != alt_u):
@@ -444,7 +416,6 @@ def consultar_clinvar(crom, pos, ref, alt, vid=""):
             if c:
                 return c, "MyVariant/ClinVar", 2, "MyVariant.info", 1
 
-    # 2) NCBI ClinVar with strict REF/ALT check
     terms = []
     if vid_c.startswith("rs"):
         terms.append(f"{vid_c}[rs]")
@@ -473,7 +444,6 @@ def consultar_clinvar(crom, pos, ref, alt, vid=""):
                 continue
             for item_id in ids[:5]:
                 res = sr.json().get("result", {}).get(item_id, {})
-                # Strict REF/ALT filter
                 r_ref = (res.get("ref") or "").upper()
                 r_alt = (res.get("alt") or "").upper()
                 if r_ref and r_alt and (r_ref != ref_u or r_alt != alt_u):
@@ -494,21 +464,7 @@ def consultar_clinvar(crom, pos, ref, alt, vid=""):
 
 @st.cache_data(show_spinner=False, max_entries=2000)
 def consultar_gnomad_af(crom, pos, ref, alt):
-    """Fallback AF from gnomAD v4 via GraphQL."""
     crom = str(crom).replace("chr", "")
-    # gnomAD uses chr-prefix
-    chrom_g = crom if crom in ("X", "Y") else crom
-    # Build query for variant search
-    query = """
-    query($chrom: String!, $pos: Int!, $ref: String!, $alt: String!) {
-      variant_search(query: $chrom + "-" + $pos + "-" + $ref + "-" + $alt, dataset: gnomad_r4) {
-        variant_id
-        genome { af }
-        exome { af }
-      }
-    }
-    """
-    # gnomAD API expects specific format; use simple REST fallback via myvariant
     try:
         q = f"chr{crom}-{pos}-{ref}-{alt}"
         r = _retry_get("https://myvariant.info/v1/query",
@@ -528,7 +484,6 @@ def consultar_gnomad_af(crom, pos, ref, alt):
 
 @st.cache_data(show_spinner=False, max_entries=2000)
 def consultar_dbnsfp(crom, pos, ref, alt, vid=""):
-    """Get functional predictions (SIFT, PolyPhen, CADD) from MyVariant dbNSFP."""
     crom = str(crom).replace("chr", "").upper()
     q = (vid or "").strip().lower() if (vid or "").lower().startswith("rs") else f"chr{crom}:g.{pos}{ref}>{alt}"
     r = _retry_get("https://myvariant.info/v1/query",
@@ -547,19 +502,78 @@ def consultar_dbnsfp(crom, pos, ref, alt, vid=""):
         "gene": d.get("genename"),
     }
 
+@st.cache_data(show_spinner=False, max_entries=200)
+def buscar_variantes_clinvar_gen(gen):
+    """Devuelve lista de variantes reales de ClinVar para un gen."""
+    params = {"db": "clinvar", "term": f"{gen}[gene]", "retmax": 40, "retmode": "json",
+              "tool": "NovarcelGenoma3", "email": API_EMAIL}
+    if NCBI_API_KEY:
+        params["api_key"] = NCBI_API_KEY
+    r = _retry_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi", params)
+    if r is None:
+        return [], 0
+    try:
+        es = r.json().get("esearchresult", {})
+        total = int(es.get("count", 0))
+        ids = es.get("idlist", [])
+        if not ids:
+            return [], total
+        p2 = {"db": "clinvar", "id": ",".join(ids), "retmode": "json",
+              "tool": "NovarcelGenoma3", "email": API_EMAIL}
+        if NCBI_API_KEY:
+            p2["api_key"] = NCBI_API_KEY
+        sr = _retry_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", p2)
+        if sr is None:
+            return [], total
+        res = sr.json().get("result", {})
+        filas = []
+        for uid in ids:
+            item = res.get(uid, {})
+            if not item:
+                continue
+            germ = item.get("germline_classification", {}) or {}
+            clasif = germ.get("description", "") or ""
+            rev = germ.get("review_status", "") or ""
+            title = item.get("title", "") or ""
+            # Condición
+            cond = ""
+            rcv = item.get("rcv", [])
+            if isinstance(rcv, list) and rcv:
+                c = rcv[0].get("conditions", {})
+                if isinstance(c, dict):
+                    cond = c.get("name", "")
+            filas.append({
+                "Variante (HGVS)": title,
+                "Clasificación": _classify_text(clasif) or clasif or "Sin clasificación",
+                "Estatus revisión": rev or "N/A",
+                "Condición": cond or "N/A",
+                "ClinVar ID": uid,
+                "Enlace": f"https://www.ncbi.nlm.nih.gov/clinvar/variation/{uid}/",
+            })
+        # Priorizar patogénicas / probablemente patogénicas
+        def _score(row):
+            c = row["Clasificación"].lower()
+            if "conflict" in c: return 2
+            if "pathogenic" in c or "patogénica" in c: return 0
+            if "uncertain" in c or "incierto" in c: return 1
+            if "benign" in c or "benigna" in c: return 3
+            return 2
+        filas.sort(key=_score)
+        return filas, total
+    except Exception:
+        return [], 0
+
 # ============================== 5. ACMG RULE ENGINE ===========================
 def evaluar_reporte(gen, info, variantes):
-    """Phasing-aware ACMG SF v3.3 rule engine with quality/stars gating."""
     if not variantes:
         return None
-    # Filter by P/LP AND quality OK AND stars >= threshold
     p_lp = []
     for v in variantes:
-        if v["clasificacion"] not in ("Patogénica", "Probablemente patogénica"):
+        if v.get("clasificacion") not in ("Patogénica", "Probablemente patogénica"):
             continue
         if v.get("stars", 0) < MIN_CLINVAR_STARS:
             continue
-        if v.get("qc", "").startswith("BAJA"):
+        if str(v.get("qc", "")).startswith("BAJA"):
             continue
         p_lp.append(v)
     if not p_lp:
@@ -571,25 +585,24 @@ def evaluar_reporte(gen, info, variantes):
         return {"reportable": True, "razon": f"AD con {len(p_lp)} P/LP", "variantes": p_lp}
 
     if inh == "AR":
-        homs = [v for v in p_lp if v["Genotipo"] == "Homocigoto afectado"]
+        homs = [v for v in p_lp if v.get("Genotipo") == "Homocigoto afectado"]
         if homs:
             return {"reportable": True, "razon": "AR homocigoto P/LP", "variantes": p_lp}
-        hets = [v for v in p_lp if v["Genotipo"] == "Heterocigoto portador"]
+        hets = [v for v in p_lp if v.get("Genotipo") == "Heterocigoto portador"]
         if len(hets) >= 2:
-            # Check phasing
             ps_sets = {v.get("ps", "") for v in hets if v.get("ps")}
             if len(ps_sets) >= 2:
-                return {"reportable": True, "razon": "AR heterocigoto compuesto (PS distintos → trans)", "variantes": hets}
+                return {"reportable": True, "razon": "AR heterocigoto compuesto (PS distintos -> trans)", "variantes": hets}
             elif len(ps_sets) == 1:
-                return {"reportable": False, "razon": "AR dos het con mismo PS (posible cis) — confirmar faseo", "variantes": hets}
+                return {"reportable": False, "razon": "AR dos het con mismo PS (posible cis) - confirmar faseo", "variantes": hets}
             else:
-                return {"reportable": True, "razon": "AR heterocigoto compuesto probable (sin faseo — confirmar)", "variantes": hets, "warning": "sin_phase_set"}
+                return {"reportable": True, "razon": "AR heterocigoto compuesto probable (sin faseo - confirmar)", "variantes": hets, "warning": "sin_phase_set"}
         if len(hets) == 1:
             return {"reportable": False, "razon": "AR 1 P/LP (portador)", "variantes": hets}
 
     if inh == "XL":
         for v in p_lp:
-            if v["Genotipo"] in ("Homocigoto afectado", "Hemicigoto afectado"):
+            if v.get("Genotipo") in ("Homocigoto afectado", "Hemicigoto afectado"):
                 return {"reportable": True, "razon": "XL hemicigoto/homocigoto P/LP", "variantes": p_lp}
         if len(p_lp) >= 2:
             return {"reportable": True, "razon": f"XL {len(p_lp)} P/LP", "variantes": p_lp}
@@ -633,11 +646,11 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
     pdf.add_page()
 
     pdf.set_font("helvetica", "B", 20)
-    pdf.cell(0, 10, _sanit("NOVARCEL GENOMA v3"), align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, _sanit("NOVARCEL GENOMA v3.1"), align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("helvetica", "I", 12)
     pdf.cell(0, 10, _sanit("Reporte de Hallazgos Secundarios ACMG SF v3.3 + Métricas"), align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("helvetica", "B", 10)
-    pdf.cell(0, 8, _sanit("Escenario principal: Deficiencia de Biotinidasa (BTD) — AR tratable"), align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 8, _sanit("Escenario principal: Deficiencia de Biotinidasa (BTD) - AR tratable"), align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.ln(3)
 
     hora = datetime.now(pytz.timezone("America/Guayaquil")).strftime("%Y-%m-%d %H:%M:%S")
@@ -649,7 +662,7 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
         pdf.cell(0, 6, _sanit(f"Panel: {len(ACMG_SF_GENES)} genes ACMG SF v3.3 implementados"), new_x="LMARGIN", new_y="NEXT")
         pdf.cell(0, 6, _sanit(
             f"Total: {meta.get('total_variantes',0)} | En ACMG: {meta.get('en_acmg',0)} | "
-            f"Analizadas: {meta.get('analizadas',0)} | Build: {meta.get('build','?')}"
+            f"Analizadas: {meta.get('analizadas',0)}"
         ), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(4)
 
@@ -657,14 +670,14 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
         pdf.set_font("helvetica", "B", 9)
         pdf.set_text_color(180, 90, 0)
         for w in warnings:
-            pdf.cell(0, 5, _sanit(f"⚠ {w}"), new_x="LMARGIN", new_y="NEXT")
+            pdf.cell(0, 5, _sanit(f"! {w}"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0, 0, 0)
         pdf.ln(3)
 
-    # Section 1: BTD
+    # Sección 1: BTD
     pdf.set_font("helvetica", "B", 14)
     pdf.set_text_color(200, 0, 0)
-    pdf.cell(0, 10, _sanit("1. DEFICIENCIA DE BIOTINIDASA (BTD) — ESCENARIO PRINCIPAL"), new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, _sanit("1. DEFICIENCIA DE BIOTINIDASA (BTD) - ESCENARIO PRINCIPAL"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_text_color(0, 0, 0)
     if df_btd is not None and not df_btd.empty:
         pdf.set_font("helvetica", "", 9)
@@ -672,7 +685,7 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
         pdf.set_font("helvetica", "B", 8)
         hs = FontFace(emphasis="BOLD", color=255, fill_color=(200, 0, 0))
         with pdf.table(headings_style=hs, text_align=("CENTER",) * 8, line_height=6,
-                       width=270, col_widths=(16, 18, 20, 22, 24, 30, 70, 70)) as t:
+                       width=270, col_widths=(16, 18, 20, 22, 26, 28, 70, 70)) as t:
             h = t.row()
             for x in ["ID", "Pos", "Cambio", "Genotipo", "QC", "ClinVar", "Estado", "Acción"]:
                 h.cell(_sanit(x))
@@ -685,10 +698,10 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
         pdf.cell(0, 6, _sanit("No se detectaron variantes en BTD."), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(6)
 
-    # Section 2: Other ACMG
+    # Sección 2: Otros genes
     pdf.set_font("helvetica", "B", 14)
     pdf.set_text_color(0, 86, 179)
-    pdf.cell(0, 10, _sanit("2. HALLAZGOS SECUNDARIOS REPORTABLES — OTROS GENES ACMG"), new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 10, _sanit("2. HALLAZGOS SECUNDARIOS REPORTABLES - OTROS GENES ACMG"), new_x="LMARGIN", new_y="NEXT")
     pdf.set_text_color(0, 0, 0)
     if df_otros is not None and not df_otros.empty:
         pdf.set_font("helvetica", "B", 8)
@@ -707,7 +720,7 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
         pdf.cell(0, 6, _sanit("No se detectaron otros hallazgos reportables."), new_x="LMARGIN", new_y="NEXT")
     pdf.ln(6)
 
-    # Section 3: Portadores
+    # Sección 3: Portadores
     if df_portadores is not None and not df_portadores.empty:
         pdf.set_font("helvetica", "B", 14)
         pdf.cell(0, 10, _sanit("3. PORTADORES / NO REPORTABLES"), new_x="LMARGIN", new_y="NEXT")
@@ -724,7 +737,7 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
                     row.cell(_sanit(r.get(col, "")))
         pdf.ln(6)
 
-    # Section 4: Metrics
+    # Sección 4: Métricas
     if metricas:
         pdf.set_font("helvetica", "B", 14)
         pdf.set_text_color(0, 120, 60)
@@ -735,14 +748,13 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
             pdf.cell(0, 5, _sanit(f"- {k}: {v}"), new_x="LMARGIN", new_y="NEXT")
         pdf.ln(3)
 
-    # Section 5: Benchmark (ALL columns, no slicing)
+    # Sección 5: Benchmark completo
     if bench_df is not None and not bench_df.empty:
         pdf.set_font("helvetica", "B", 9)
         pdf.cell(0, 6, _sanit("Benchmark vs VEP / ANNOVAR / Exomiser:"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("helvetica", "B", 7)
         hs = FontFace(emphasis="BOLD", color=255, fill_color=(0, 120, 60))
         cols = list(bench_df.columns)
-        # Adjust column widths dynamically
         n = len(cols)
         w = 270.0 / n
         with pdf.table(headings_style=hs, text_align=("CENTER",) * n, line_height=5,
@@ -757,63 +769,55 @@ def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench
         pdf.ln(4)
 
     pdf.set_font("helvetica", "I", 8)
-    pdf.cell(0, 8, _sanit("NOVARCEL GENOMA v3 — Validación técnica. No reemplaza diagnóstico médico."), align="C")
-
+    pdf.cell(0, 8, _sanit("NOVARCEL GENOMA v3.1 - Validación técnica. No reemplaza diagnóstico médico."), align="C")
     return bytes(pdf.output())
 
 # ============================== 8. SELF TEST ==================================
 def _selftest():
-    """Quick sanity tests to run on app startup."""
-    errs = []
-    # GT
     assert interpretar_gt("1/1") == "Homocigoto afectado"
     assert interpretar_gt("0/1") == "Heterocigoto portador"
     assert interpretar_gt("1") == "Hemicigoto afectado"
-    # Indel norm
     r, a = normalize_indel("CCT", "CC")
     assert r and a
-    # Multiallelic
     alts = split_multiallelic("A,C", "1/2")
     assert len(alts) == 2
-    # Gene find
     g, _ = encontrar_gen("3", 15686701)
     assert g == "BTD"
-    # QC
     qc, _, _, _ = evaluar_qc("Homocigoto afectado", 45, 99, "0,45")
     assert qc == "OK"
     qc2, _, _, _ = evaluar_qc("Heterocigoto portador", 3, 12, "2,1")
     assert qc2.startswith("BAJA")
-    return errs
+
+_selftest()
 
 # ============================== 9. MAIN APP ===================================
-_selftest()  # runs at startup; if any assertion fails, app crashes early
+if "audit_log" not in st.session_state:
+    st.session_state.audit_log = []
+if "vcf_track_js" not in st.session_state:
+    st.session_state.vcf_track_js = ""
+if "igv_locus" not in st.session_state:
+    st.session_state.igv_locus = "chr3:15580000-15730000"
 
 st.title("ANÁLISIS DE GENOMA")
 st.markdown("### Herramienta De Pre-Cribado De Hallazgos Secundarios ACMG SF v3.3")
 st.info(
     f"🧬 **Escenario principal: Deficiencia de Biotinidasa (BTD)** — AR tratable con biotina oral. "
     f"Panel ampliado: **{len(ACMG_SF_GENES)} genes ACMG SF v3.3**. "
-    f"QC: DP≥{MIN_DP}, GQ≥{MIN_GQ}, VAF het≥{MIN_VAF_HET}, hom≥{MIN_VAF_HOM}, AF≤{FRECUENCIA_MAX}, "
-    f"ClinVar stars≥{MIN_CLINVAR_STARS}."
+    f"QC: DP>={MIN_DP}, GQ>={MIN_GQ}, VAF het>={MIN_VAF_HET}, hom>={MIN_VAF_HOM}, AF<={FRECUENCIA_MAX}."
 )
 st.warning("No sustituye el diagnóstico médico profesional. Los datos deben anonimizarse antes de subirse.")
 
-# Session audit log
-if "audit_log" not in st.session_state:
-    st.session_state.audit_log = []
-
-# Sidebar
 st.sidebar.header("Panel de Control")
 modo = st.sidebar.radio(
     "Modo:",
     ["📂 Analizar VCF (BTD + ACMG)", "🔍 Buscar Gen (NCBI)"]
 )
 
-# Main: VCF analysis
+# ============================== 10. MODO VCF ==================================
 if modo == "📂 Analizar VCF (BTD + ACMG)":
     st.subheader("Análisis de Archivo VCF — Hallazgos Secundarios ACMG SF v3.3")
 
-    with st.expander("🧪 Descargar VCF sintético de validación BTD"):
+    with st.expander("🧪 Descargar VCF sintético de validación BTD (v3)"):
         vcf_demo = """##fileformat=VCFv4.2
 ##source=NOVARCEL_V3_VALIDACION
 ##contig=<ID=chr3,length=198295559>
@@ -845,19 +849,16 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
         tracemalloc.start()
         t0 = time.perf_counter()
 
-        # Streaming SHA-256 (no RAM blowup)
         t_h0 = time.perf_counter()
         sha256 = stream_hash(uploaded)
         t_hash = time.perf_counter() - t_h0
 
-        # Parse header for build verification
-        header_lines = []
         file_is_gz = getattr(uploaded, "name", "").lower().endswith(".gz")
+
         def _open_text():
             uploaded.seek(0)
             if file_is_gz:
                 return gzip.open(uploaded, "rt", encoding="utf-8", errors="ignore")
-            # Decode bytes lazily
             return (line.decode("utf-8", errors="ignore") for line in uploaded)
 
         build_warning = None
@@ -867,18 +868,13 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
         total_acmg = 0
         sv_count = 0
         bad_qc_count = 0
+        af_filtered_count = 0
         variantes_por_gen = {}
         warnings_list = []
 
-        # Phase set tracking per gene (for compound het)
-        ps_by_gene = {}
-
         t_v0 = time.perf_counter()
-        it = _open_text()
-        for raw_line in it:
+        for raw_line in _open_text():
             if raw_line.startswith("##"):
-                header_lines.append(raw_line.rstrip())
-                # Build verification
                 if raw_line.startswith("##contig=") and "length=" in raw_line:
                     m = re.search(r"ID=chr?([0-9XYM]+).*length=(\d+)", raw_line)
                     if m:
@@ -901,7 +897,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 continue
             total_vars += 1
 
-            if REQUIRE_PASS_FILTER and len(parts) > 6 and parts[6].strip() != "PASS" and parts[6].strip() != ".":
+            if REQUIRE_PASS_FILTER and len(parts) > 6 and parts[6].strip() not in ("PASS", "."):
                 continue
 
             chrom = parts[0].replace("chr", "")
@@ -914,7 +910,6 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
             alt_field = parts[4].upper()
             info_field = parts[7] if len(parts) > 7 else ""
 
-            # SV/CNV detection
             if detectar_sv(info_field):
                 sv_count += 1
                 continue
@@ -923,7 +918,6 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
             if not gen:
                 continue
 
-            # Extract sample FORMAT
             gt_str = "."
             dp_val = None
             gq_val = None
@@ -945,14 +939,12 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 ad_val = fmt_map.get("AD", ".")
                 ps_val = fmt_map.get("PS", "")
 
-            # AF filter (INFO)
             af = extraer_af_info(info_field)
             if af is not None and af > FRECUENCIA_MAX:
+                af_filtered_count += 1
                 continue
 
-            # Multiallelic split
-            alt_entries = split_multiallelic(alt_field, gt_str)
-            for alt_single, gt_sub in alt_entries:
+            for alt_single, gt_sub in split_multiallelic(alt_field, gt_str):
                 ref_n, alt_n = normalize_indel(ref, alt_single)
                 gt_texto = interpretar_gt(gt_sub)
                 qc_txt, dp_v, vaf_v, gq_v = evaluar_qc(gt_texto, dp_val, gq_val, ad_val)
@@ -970,31 +962,26 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
 
         t_vcf = time.perf_counter() - t_v0
 
-        # Build verification
         if build_warning:
             warnings_list.append(build_warning)
         if contig_mismatch:
-            warnings_list.append("Contig lengths no coinciden con GRCh38 — posible build distinto")
+            warnings_list.append("Contig lengths no coinciden con GRCh38")
         if sv_count:
-            warnings_list.append(f"{sv_count} variantes estructurales (SV/CNV) detectadas y no procesadas (fuera de alcance)")
+            warnings_list.append(f"{sv_count} variantes estructurales (SV/CNV) omitidas")
         if bad_qc_count:
             warnings_list.append(f"{bad_qc_count} variantes con QC BAJA (no reportables automáticamente)")
 
-        # Truncation warnings
         for g, vv in variantes_por_gen.items():
             if len(vv) > MAX_VARIANTES_POR_GEN:
-                warnings_list.append(
-                    f"{g}: {len(vv)} variantes > límite {MAX_VARIANTES_POR_GEN}; truncando (aumentar límite si es necesario)"
-                )
+                warnings_list.append(f"{g}: {len(vv)} variantes > límite {MAX_VARIANTES_POR_GEN}; truncando")
 
         st.success(
             f"✅ {total_vars:,} totales | {total_acmg} en ACMG SF | "
-            f"{len(variantes_por_gen)} genes con variantes | "
-            f"SV omitidas: {sv_count} | QC baja: {bad_qc_count}"
+            f"{len(variantes_por_gen)} genes con variantes | SV omitidas: {sv_count} | "
+            f"QC baja: {bad_qc_count} | Filtradas por AF: {af_filtered_count}"
         )
-        if warnings_list:
-            for w in warnings_list:
-                st.warning(f"⚠ {w}")
+        for w in warnings_list:
+            st.warning(f"⚠ {w}")
 
         btd_encontradas = []
         otros_reportables = []
@@ -1011,14 +998,12 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 clasif, review, stars, source, nhits = consultar_clinvar(
                     v["Cromosoma"], v["Posición"], v["Ref"], v["Alt"], v["ID"]
                 )
-                # Fallback AF from gnomAD if INFO had none
                 if v["AF_INFO"] is None:
                     gnomad_af = consultar_gnomad_af(v["Cromosoma"], v["Posición"], v["Ref"], v["Alt"])
                     v["AF_INFO"] = gnomad_af
                     if gnomad_af is not None and gnomad_af > FRECUENCIA_MAX:
                         continue
 
-                # Novel-variant functional prediction via dbNSFP if non-clinvar
                 func_info = {}
                 if clasif in ("No reportada", "Significado incierto"):
                     func_info = consultar_dbnsfp(v["Cromosoma"], v["Posición"], v["Ref"], v["Alt"], v["ID"])
@@ -1026,6 +1011,9 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 t_api += time.perf_counter() - t_q0
                 clasificadas.append({
                     **v,
+                    "Genotipo": v["GT_texto"],   # <-- CLAVE CORREGIDA
+                    "qc": v["QC"],               # <-- consistencia minúscula
+                    "ps": v["PS"],
                     "clasificacion": clasif,
                     "review": review,
                     "stars": stars,
@@ -1046,18 +1034,18 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 es_rep = bool(evaluacion and evaluacion["reportable"])
                 for v in clasificadas:
                     es_plp = v["clasificacion"] in ("Patogénica", "Probablemente patogénica")
-                    qc_baja = v["QC"].startswith("BAJA")
+                    qc_baja = v["qc"].startswith("BAJA")
                     stars_ok = v["stars"] >= MIN_CLINVAR_STARS
 
-                    if es_rep and es_plp and not qc_baja and stars_ok:
-                        if v["GT_texto"] == "Homocigoto afectado":
+                    if qc_baja:
+                        estado = "NO REPORTABLE - QC BAJA (revisar DP/VAF/GQ)"
+                        accion = "Verificar manualmente; confirmación enzimática"
+                    elif es_rep and es_plp and stars_ok:
+                        if v["Genotipo"] == "Homocigoto afectado":
                             estado = "HALLAZGO SECUNDARIO REPORTABLE - HOMOCIGOTO P/LP EN BTD"
                         else:
                             estado = "HALLAZGO SECUNDARIO REPORTABLE - HETEROCIGOTO COMPUESTO P/LP EN BTD"
                         accion = info["treatment"]
-                    elif es_plp and qc_baja:
-                        estado = "NO REPORTABLE - QC BAJA (revisar DP/VAF/GQ)"
-                        accion = "Verificar manualmente; confirmación enzimática"
                     elif es_plp and not stars_ok:
                         estado = f"NO REPORTABLE - ClinVar stars={v['stars']} < {MIN_CLINVAR_STARS}"
                         accion = "Clasificación con poca evidencia"
@@ -1073,7 +1061,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
 
                     btd_encontradas.append({
                         "ID": v["ID"], "Posición": v["Posición"], "Cambio": v["cambio"],
-                        "Genotipo": v["GT_texto"], "QC": v["QC"],
+                        "Genotipo": v["Genotipo"], "QC": v["qc"],
                         "Clasificación": v["clasificacion"], "Estado reporte": estado,
                         "Acción clínica": accion,
                     })
@@ -1081,7 +1069,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 for v in evaluacion["variantes"]:
                     otros_reportables.append({
                         "Gen": gen, "Posición": v["Posición"], "Cambio": v["cambio"],
-                        "Genotipo": v["GT_texto"], "QC": v["QC"],
+                        "Genotipo": v["Genotipo"], "QC": v["qc"],
                         "Patología": info["pathology"],
                         "Tratamiento": info.get("treatment", "N/A")
                     })
@@ -1089,7 +1077,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 for v in evaluacion["variantes"]:
                     portadores.append({
                         "Gen": gen, "Posición": v["Posición"], "Cambio": v["cambio"],
-                        "Genotipo": v["GT_texto"], "QC": v["QC"],
+                        "Genotipo": v["Genotipo"], "QC": v["qc"],
                         "Nota": f"Portador — {v['clasificacion']}"
                     })
 
@@ -1097,7 +1085,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
         df_otros = pd.DataFrame(otros_reportables) if otros_reportables else None
         df_port = pd.DataFrame(portadores) if portadores else None
 
-        # Display
+        # --- RESULTADOS EN PANTALLA ---
         st.markdown("### 🧬 1. BTD — ESCENARIO PRINCIPAL")
         if df_btd is not None and not df_btd.empty:
             st.dataframe(df_btd, use_container_width=True)
@@ -1117,7 +1105,24 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
             with st.expander(f"👥 3. Portadores ({len(df_port)})"):
                 st.dataframe(df_port, use_container_width=True)
 
-        # Metrics
+        # --- GRÁFICO DE BARRAS (representación gráfica) ---
+        st.markdown("### 📊 Resumen visual de hallazgos")
+        resumen_chart = pd.DataFrame({
+            "Categoría": [
+                "BTD reportables", "Otros ACMG reportables",
+                "Portadores", "QC baja", "Filtradas AF>5%"
+            ],
+            "Cantidad": [
+                sum(1 for x in btd_encontradas if x["Estado reporte"].startswith("HALLAZGO SECUNDARIO REPORTABLE")),
+                len(otros_reportables),
+                len(portadores),
+                bad_qc_count,
+                af_filtered_count
+            ]
+        }).set_index("Categoría")
+        st.bar_chart(resumen_chart)
+
+        # --- MÉTRICAS ---
         t_total = time.perf_counter() - t0
         ram = ram_actual()
         entorno = info_entorno()
@@ -1131,17 +1136,16 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
             "RAM pico proceso (MB)": ram.get("proc_maxrss_mb"),
             "Entorno": f"{entorno['os']} | Py {entorno['python']} | {entorno['cpu']} cores",
         }
+        st.markdown("### ⏱️ Métricas formales de rendimiento")
+        st.json(metricas)
 
-        # Benchmark
+        # --- BENCHMARK ---
         bench = pd.DataFrame([
-            {"Herramienta": "NOVARCEL v3", "Tiempo_s": round(t_total, 3),
-             "RAM_MB": ram.get("proc_maxrss_mb"),
-             "Interfaz": "Web (Streamlit)",
+            {"Herramienta": "NOVARCEL v3.1", "Tiempo_s": round(t_total, 3),
+             "RAM_MB": ram.get("proc_maxrss_mb"), "Interfaz": "Web (Streamlit)",
              "Variantes_BTD": len(btd_encontradas),
              "Reporte_ACMG": len(otros_reportables),
-             "QC": "Sí (DP/GQ/VAF/FILTER)",
-             "gnomAD_fallback": "Sí",
-             "Phasing": "Sí (PS)"},
+             "QC": "Sí (DP/GQ/VAF/FILTER)", "gnomAD_fallback": "Sí", "Phasing": "Sí (PS)"},
             {"Herramienta": "Ensembl VEP", "Tiempo_s": "N/A (BD 15-25 GB)",
              "RAM_MB": ">=4096", "Interfaz": "CLI/REST", "Variantes_BTD": "Anota todas",
              "Reporte_ACMG": "Requiere post-proc", "QC": "Parcial", "gnomAD_fallback": "Sí", "Phasing": "No"},
@@ -1152,15 +1156,35 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
              "RAM_MB": ">=8192", "Interfaz": "CLI Java", "Variantes_BTD": "Prioriza fenotipo",
              "Reporte_ACMG": "Limitado", "QC": "Parcial", "gnomAD_fallback": "Sí", "Phasing": "No"},
         ])
+        st.markdown("### 🧪 Benchmark comparativo")
+        st.dataframe(bench, use_container_width=True)
 
         meta = {"sha256": sha256, "total_variantes": total_vars,
-                "en_acmg": total_acmg, "analizadas": sum(len(v) for v in variantes_por_gen.values()),
-                "build": "GRCh38 (asumido)"}
+                "en_acmg": total_acmg, "analizadas": sum(len(v) for v in variantes_por_gen.values())}
 
         pdf_bytes = generar_pdf(df_btd, df_otros, df_port, meta=meta,
                                 metricas=metricas, bench_df=bench, warnings=warnings_list)
 
-        # Audit log
+        # Guardar track del VCF para el visor IGV global
+        uploaded.seek(0)
+        vcf_bytes = uploaded.read()
+        if len(vcf_bytes) <= 2 * 1024 * 1024:
+            b64 = base64.b64encode(vcf_bytes).decode()
+            mime = "application/gzip" if file_is_gz else "text/plain"
+            data_url = f"data:{mime};base64,{b64}"
+            st.session_state["vcf_track_js"] = f"""{{
+                name: "VCF analizado",
+                url: "{data_url}",
+                format: "vcf",
+                type: "variant",
+                displayMode: "EXPANDED",
+                visibilityWindow: -1
+            }}"""
+            st.session_state["igv_locus"] = "chr3:15580000-15730000"
+        else:
+            st.session_state["vcf_track_js"] = ""
+            st.info("VCF > 2 MB: no se incrusta como track en IGV (límite de navegador).")
+
         st.session_state.audit_log.append({
             "ts": datetime.now().isoformat(),
             "sha256": sha256[:16],
@@ -1183,68 +1207,92 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                                f"resultados_v3_{datetime.now().strftime('%Y%m%d')}.json",
                                "application/json")
 
-        # IGV with VCF track
-        st.markdown("### Visor Genómico (IGV.js) con track de tu VCF")
-        uploaded.seek(0)
-        vcf_bytes = uploaded.read()
-        # Only attach if small enough to inline (<= 2 MB)
-        track_js = ""
-        if len(vcf_bytes) <= 2 * 1024 * 1024:
-            b64 = base64.b64encode(vcf_bytes).decode()
-            mime = "application/gzip" if file_is_gz else "text/plain"
-            data_url = f"data:{mime};base64,{b64}"
-            idx_url = f"data:application/octet-stream;base64," + base64.b64encode(
-                b"##idx##" + data_url.encode()
-            ).decode() if file_is_gz else data_url
-            track_js = f"""{{
-                name: "Tu VCF",
-                url: "{data_url}",
-                format: "vcf",
-                type: "variant",
-                displayMode: "EXPANDED",
-                visibilityWindow: -1
-            }}"""
-        else:
-            st.info("VCF > 2 MB: no se incrusta como track (límite de navegador).")
-            track_js = ""
-
-        igv_html = f"""
-        <div id="igv" style="height: 420px; border:1px solid #ccc;"></div>
-        <script src="https://cdn.jsdelivr.net/npm/igv@3.0.8/dist/igv.min.js"></script>
-        <script>
-          var opts = {{
-            genome: "hg38",
-            locus: "chr3:15580000-15730000",
-            tracks: [{track_js}].filter(Boolean)
-          }};
-          igv.createBrowser(document.getElementById("igv"), opts);
-        </script>
-        """
-        components.html(igv_html, height=470)
-
-        # Audit
-        with st.expander("📜 Log de auditoría (sesión)"):
-            st.dataframe(pd.DataFrame(st.session_state.audit_log))
-
-# Mode: search gene
+# ============================== 11. MODO BUSCAR GEN ===========================
 elif modo == "🔍 Buscar Gen (NCBI)":
-    st.subheader("Búsqueda de genes en ClinVar")
-    gen = st.text_input("Gen (ej. BTD, BRCA1, GAA):", "").strip().upper()
-    if st.button("Buscar") and gen:
-        with st.spinner("Consultando ClinVar..."):
-            params = {"db": "clinvar", "term": f"{gen}[gene]", "retmax": 10, "retmode": "json"}
-            if NCBI_API_KEY:
-                params["api_key"] = NCBI_API_KEY
-            r = _retry_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi", params)
-            if r is not None:
-                cnt = r.json().get("esearchresult", {}).get("count", "0")
-                st.success(f"{cnt} registros para {gen}")
-            else:
-                st.error("No se pudo consultar ClinVar")
+    st.subheader("Búsqueda clínica de genes en ClinVar (con variantes reales)")
+    gen = st.text_input("Gen (ej. BTD, BRCA1, GAA, LDLR):", "BTD").strip().upper()
+
+    if st.button("Buscar variantes del gen") and gen:
+        # Ficha ACMG si existe
         if gen in ACMG_SF_GENES:
             i = ACMG_SF_GENES[gen]
-            st.info(f"**{gen}** — {i['pathology']} ({i['inheritance']}) — Tratamiento: {i.get('treatment','N/A')}")
+            st.success(f"**{gen}** está en el panel ACMG SF v3.3 — {i['pathology']} ({i['inheritance']})")
+            st.markdown(
+                f"- **Coordenadas GRCh38:** chr{i['chr']}:{i['start']:,}-{i['end']:,}\n"
+                f"- **Tratamiento/acción:** {i.get('treatment','N/A')}"
+            )
+            if st.button(f"Ver {gen} en el visor IGV"):
+                st.session_state["igv_locus"] = f"chr{i['chr']}:{i['start']}-{i['end']}"
+                st.session_state["vcf_track_js"] = ""
+                st.info("Locus actualizado en el visor inferior.")
+        else:
+            st.info(f"**{gen}** no está en el subpanel ACMG cargado, pero se consultará ClinVar igualmente.")
+
+        with st.spinner("Descargando variantes reales de ClinVar..."):
+            filas, total = buscar_variantes_clinvar_gen(gen)
+
+        if total == 0:
+            st.warning(f"No se encontraron registros en ClinVar para {gen}.")
+        else:
+            st.markdown(f"### {total:,} registros en ClinVar para **{gen}** (mostrando las primeras {len(filas)} priorizadas)")
+            if filas:
+                df_busq = pd.DataFrame(filas)
+                # Estadísticas reales
+                counts = df_busq["Clasificación"].value_counts()
+                st.bar_chart(counts)
+                st.dataframe(
+                    df_busq,
+                    use_container_width=True,
+                    column_config={
+                        "Enlace": st.column_config.LinkColumn("ClinVar", display_text="Abrir en ClinVar")
+                    }
+                )
+            else:
+                st.warning("No se pudieron recuperar detalles de las variantes.")
+
+# ============================== 12. VISOR IGV GLOBAL ==========================
+st.markdown("---")
+st.subheader("🧬 Visor Genómico (IGV.js) — siempre disponible")
+
+col_l1, col_l2 = st.columns([3, 1])
+with col_l1:
+    locus_igv = st.text_input("Locus o gen para el visor (ej. BTD, chr3:15686701-15687000):",
+                              st.session_state["igv_locus"])
+with col_l2:
+    st.write("")
+    if st.button("Centrar en BTD"):
+        info_btd = ACMG_SF_GENES["BTD"]
+        locus_igv = f"chr3:{info_btd['start']}-{info_btd['end']}"
+        st.session_state["igv_locus"] = locus_igv
+
+# Si escriben un símbolo de gen del panel, resolver coordenadas
+locus_final = locus_igv.strip()
+if locus_final.upper() in ACMG_SF_GENES:
+    gi = ACMG_SF_GENES[locus_final.upper()]
+    locus_final = f"chr{gi['chr']}:{gi['start']}-{gi['end']}"
+
+if not re.fullmatch(r"[A-Za-z0-9_:\-]{1,60}", locus_final):
+    locus_final = "chr3:15580000-15730000"
+
+track_js = st.session_state.get("vcf_track_js", "")
+igv_html = f"""
+<div id="igv-global" style="height: 420px; border: 1px solid #ccc;"></div>
+<script src="https://cdn.jsdelivr.net/npm/igv@3.0.8/dist/igv.min.js"></script>
+<script>
+  var tracks = [];
+  var trackConf = {track_js if track_js else 'null'};
+  if (trackConf) tracks.push(trackConf);
+  var options = {{
+    genome: "hg38",
+    locus: "{locus_final}",
+    showNavigation: true,
+    showRuler: true,
+    tracks: tracks
+  }};
+  igv.createBrowser(document.getElementById("igv-global"), options);
+</script>
+"""
+components.html(igv_html, height=470)
 
 st.markdown("---")
-st.caption("Marcelo Zumarraga — Ecuador | NOVARCEL GENOMA v3")
-
+st.caption("Marcelo Zumarraga — Ecuador | NOVARCEL GENOMA v3.1 — BTD + ACMG SF v3.3")
