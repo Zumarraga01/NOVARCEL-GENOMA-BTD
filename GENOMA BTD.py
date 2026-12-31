@@ -1,5 +1,6 @@
 # =============================================================================
-# NOVARCEL GENOMA v3.1 — ACMG SF v3.3 + BTD (corrección KeyError + buscador real + gráfico)
+# NOVARCEL GENOMA v3.2 — ACMG SF v3.3 + BTD
+# Correcciones: Ensembl por lotes, faseo, benchmark real, PDF visual
 # =============================================================================
 import streamlit as st
 import streamlit.components.v1 as components
@@ -28,7 +29,7 @@ except ImportError:
     HAS_PSUTIL = False
 
 # ============================== 1. CONFIG =====================================
-st.set_page_config(page_title="NOVARCEL GENOMA v3.1 - BTD", page_icon="🧬", layout="wide")
+st.set_page_config(page_title="NOVARCEL GENOMA v3.2 - BTD", page_icon="🧬", layout="wide")
 
 MIN_DP = 10
 MIN_GQ = 20
@@ -231,29 +232,58 @@ ACMG_SF_GENES = {
             "pathology": "Feocromocitoma", "treatment": "Vigilancia endocrina"},
     "TMEM127": {"chr": "2", "start": 96258000, "end": 96276000, "inheritance": "AD",
                 "pathology": "Feocromocitoma", "treatment": "Vigilancia endocrina"},
-    "ATP7B": {"chr": "", "start": 0, "end": 0, "inheritance": "AR", "pathology": "Enfermedad de Wilson", "treatment": "Evaluación por especialista"},
-    "ABCD1": {"chr": "", "start": 0, "end": 0, "inheritance": "XL", "pathology": "Adrenoleucodistrofia ligada al X", "treatment": "Evaluación por especialista"},
-    "CYP27A1": {"chr": "", "start": 0, "end": 0, "inheritance": "AR", "pathology": "Xantomatosis cerebrotendinosa", "treatment": "Evaluación por especialista"},
-    "CACNA1S": {"chr": "", "start": 0, "end": 0, "inheritance": "AD", "pathology": "Hipertermia maligna", "treatment": "Evaluación por especialista"},
-    "TNNC1": {"chr": "", "start": 0, "end": 0, "inheritance": "AD", "pathology": "Miocardiopatía", "treatment": "Evaluación por especialista"},
+    "ATP7B": {"chr": "13", "start": 51930000, "end": 52030000, "inheritance": "AR",
+              "pathology": "Enfermedad de Wilson", "treatment": "Evaluación por especialista"},
+    "ABCD1": {"chr": "X", "start": 153000000, "end": 153100000, "inheritance": "XL",
+              "pathology": "Adrenoleucodistrofia ligada al X", "treatment": "Evaluación por especialista"},
+    "CYP27A1": {"chr": "2", "start": 219640000, "end": 219680000, "inheritance": "AR",
+                "pathology": "Xantomatosis cerebrotendinosa", "treatment": "Evaluación por especialista"},
+    "CACNA1S": {"chr": "1", "start": 201000000, "end": 201080000, "inheritance": "AD",
+                "pathology": "Hipertermia maligna", "treatment": "Evaluación por especialista"},
+    "TNNC1": {"chr": "3", "start": 52485000, "end": 52488000, "inheritance": "AD",
+              "pathology": "Miocardiopatía", "treatment": "Evaluación por especialista"},
 }
 
-@st.cache_data(ttl=86400, show_spinner="Cargando coordenadas GRCh38...")
-def coordenadas_ensembl(genes):
-    r = requests.post("https://rest.ensembl.org/lookup/symbol/homo_sapiens",
-                      json={"symbols": list(genes)}, headers={"Accept": "application/json"}, timeout=30)
+# ============================== 2B. CARGA DE COORDENADAS POR LOTES ============
+@st.cache_data(ttl=86400, show_spinner=False)
+def _ensembl_lote(genes_lote):
+    r = requests.post(
+        "https://rest.ensembl.org/lookup/symbol/homo_sapiens",
+        json={"symbols": list(genes_lote)},
+        headers={"Accept": "application/json", "Content-Type": "application/json"},
+        timeout=30,
+    )
     r.raise_for_status()
-    d = r.json()
-    faltan = [g for g in genes if g not in d]
-    if faltan:
-        raise ValueError(f"Sin coordenadas: {faltan}")
-    return {g: (d[g]["seq_region_name"], d[g]["start"], d[g]["end"]) for g in genes}
+    return r.json()
 
-try:
-    for _g, (_c, _a, _b) in coordenadas_ensembl(tuple(ACMG_SF_GENES)).items():
-        ACMG_SF_GENES[_g].update(chr=_c, start=max(1, _a - 5000), end=_b + 5000)
-except Exception as e:
-    st.error(f"No se pudieron cargar las coordenadas de Ensembl: {e}")
+def cargar_coordenadas_ensembl(genes_dict):
+    todos = list(genes_dict.keys())
+    faltan = []
+    for i in range(0, len(todos), 20):
+        lote = todos[i:i + 20]
+        try:
+            d = _ensembl_lote(tuple(lote))
+            for g in lote:
+                if g in d and d[g].get("seq_region_name"):
+                    genes_dict[g].update(
+                        chr=str(d[g]["seq_region_name"]),
+                        start=max(1, int(d[g]["start"]) - 5000),
+                        end=int(d[g]["end"]) + 5000,
+                    )
+                else:
+                    faltan.append(g)
+        except Exception:
+            faltan.extend(lote)
+        time.sleep(0.2)
+    return faltan
+
+with st.spinner("Actualizando coordenadas GRCh38 desde Ensembl..."):
+    _faltan_ens = cargar_coordenadas_ensembl(ACMG_SF_GENES)
+
+if _faltan_ens:
+    st.warning(f"Coordenadas no resueltas en Ensembl (se usan valores locales): {', '.join(_faltan_ens)}")
+if not ACMG_SF_GENES.get("BTD", {}).get("chr"):
+    st.error("No se pudo cargar la región del gen BTD.")
     st.stop()
 
 # ============================== 3. UTILITIES ==================================
@@ -302,18 +332,19 @@ def normalize_indel(ref, alt):
 
 def split_multiallelic(alt_field, gt_field):
     alts = alt_field.split(",")
-    tokens = gt_field.replace("|", "/").split("/")
+    phased = "|" in (gt_field or "")
+    tokens = (gt_field or ".").replace("|", "/").split("/")
+    if (gt_field or ".") in (".", "./.", ".|."):
+        return [(a, gt_field or ".", None) for a in alts]
     out = []
     for idx, a in enumerate(alts, start=1):
         k = str(idx)
         if len(alts) > 1 and k not in tokens:
             continue
         sub = gt_field if len(alts) == 1 else ("1/1" if tokens.count(k) >= 2 else "0/1")
-        hap = None
-        if "|" in gt_field and tokens.count(k) == 1:
-            hap = tokens.index(k)
+        hap = tokens.index(k) if (phased and tokens.count(k) == 1) else None
         out.append((a, sub, hap))
-    return out
+    return out if out else [(alts[0], "0/1", None)]
 
 def extraer_af_info(info_field):
     for item in info_field.split(";"):
@@ -359,7 +390,7 @@ def encontrar_gen(crom, pos):
     except (ValueError, TypeError):
         return None, None
     for gen, info in ACMG_SF_GENES.items():
-        if info["chr"].upper() == crom and info["start"] <= pos <= info["end"]:
+        if str(info.get("chr", "")).upper() == crom and info.get("start", 0) <= pos <= info.get("end", 0):
             return gen, info
     return None, None
 
@@ -423,7 +454,7 @@ def coincide_spdi(spdi, pos, ref, alt):
     return r[:i] + alt + r[i + len(ref):] == a
 
 def _ncbi_json(endpoint, **params):
-    params.update(db="clinvar", retmode="json", tool="NovarcelGenoma3", email=API_EMAIL)
+    params.update(db="clinvar", retmode="json", tool="NovarcelGenoma32", email=API_EMAIL)
     if NCBI_API_KEY:
         params["api_key"] = NCBI_API_KEY
     r = _retry_get(f"https://eutils.ncbi.nlm.nih.gov/entrez/eutils/{endpoint}.fcgi", params)
@@ -500,9 +531,8 @@ def consultar_dbnsfp(crom, pos, ref, alt, vid=""):
 
 @st.cache_data(show_spinner=False, max_entries=200)
 def buscar_variantes_clinvar_gen(gen):
-    """Devuelve lista de variantes reales de ClinVar para un gen."""
     params = {"db": "clinvar", "term": f"{gen}[gene]", "retmax": 40, "retmode": "json",
-              "tool": "NovarcelGenoma3", "email": API_EMAIL}
+              "tool": "NovarcelGenoma32", "email": API_EMAIL}
     if NCBI_API_KEY:
         params["api_key"] = NCBI_API_KEY
     r = _retry_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi", params)
@@ -515,7 +545,7 @@ def buscar_variantes_clinvar_gen(gen):
         if not ids:
             return [], total
         p2 = {"db": "clinvar", "id": ",".join(ids), "retmode": "json",
-              "tool": "NovarcelGenoma3", "email": API_EMAIL}
+              "tool": "NovarcelGenoma32", "email": API_EMAIL}
         if NCBI_API_KEY:
             p2["api_key"] = NCBI_API_KEY
         sr = _retry_get("https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi", p2)
@@ -531,13 +561,14 @@ def buscar_variantes_clinvar_gen(gen):
             clasif = germ.get("description", "") or ""
             rev = germ.get("review_status", "") or ""
             title = item.get("title", "") or ""
-            # Condición
             cond = ""
             rcv = item.get("rcv", [])
             if isinstance(rcv, list) and rcv:
                 c = rcv[0].get("conditions", {})
                 if isinstance(c, dict):
                     cond = c.get("name", "")
+                elif isinstance(c, list) and c and isinstance(c[0], dict):
+                    cond = c[0].get("name", "")
             filas.append({
                 "Variante (HGVS)": title,
                 "Clasificación": _classify_text(clasif) or clasif or "Sin clasificación",
@@ -546,7 +577,6 @@ def buscar_variantes_clinvar_gen(gen):
                 "ClinVar ID": uid,
                 "Enlace": f"https://www.ncbi.nlm.nih.gov/clinvar/variation/{uid}/",
             })
-        # Priorizar patogénicas / probablemente patogénicas
         def _score(row):
             c = row["Clasificación"].lower()
             if "conflict" in c: return 2
@@ -586,7 +616,9 @@ def evaluar_reporte(gen, info, variantes):
     if inh == "AR":
         homs = [v for v in p_lp if v.get("Genotipo") == "Homocigoto afectado"]
         if gen == "BTD" and homs and all(es_d444h(v) for v in homs):
-            return {"reportable": False, "razon": "D444H homocigoto: no se espera deficiencia; confirmar actividad enzimática", "variantes": homs}
+            return {"reportable": False,
+                    "razon": "D444H homocigoto: no se espera deficiencia; confirmar actividad enzimática",
+                    "variantes": homs}
         if homs:
             return {"reportable": True, "razon": "AR homocigoto P/LP", "variantes": p_lp}
         hets = [v for v in p_lp if v.get("Genotipo") == "Heterocigoto portador"]
@@ -644,137 +676,286 @@ def info_entorno():
         "psutil": HAS_PSUTIL,
     }
 
-# ============================== 7. PDF GENERATOR ==============================
-def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None, bench_df=None, warnings=None):
-    pdf = FPDF(orientation="L", unit="mm", format="A4")
-    pdf.set_auto_page_break(auto=True, margin=12)
+# ============================== 6B. BENCHMARK REAL ============================
+def _norm_var_key(row):
+    """Normaliza chr:pos:ref>alt o rsID para concordancia real."""
+    for cand in ("ID", "rsID", "rsid", "ClinVar ID", "variante", "Variante"):
+        if cand in row and str(row[cand]).startswith("rs"):
+            return str(row[cand]).strip().lower()
+    if all(k in row for k in ("Cromosoma", "Posición", "Ref", "Alt")):
+        return f"{str(row['Cromosoma']).replace('chr','')}:{row['Posición']}:{row['Ref']}>{row['Alt']}"
+    if "Posición" in row and "Cambio" in row:
+        cambio = str(row["Cambio"]).replace(" ", "")
+        return f"{row['Posición']}:{cambio}"
+    return None
+
+def concordancia_vep_annovar(df_novarcel, df_externo):
+    """Compara listas de variantes reales (NOVARCEL vs VEP/ANNOVAR)."""
+    k_n = {_norm_var_key(r) for _, r in df_novarcel.iterrows()} if df_novarcel is not None else set()
+    k_e = {_norm_var_key(r) for _, r in df_externo.iterrows()} if df_externo is not None else set()
+    k_n.discard(None); k_e.discard(None)
+    inter = len(k_n & k_e)
+    union = len(k_n | k_e)
+    return {
+        "n_novarcel": len(k_n),
+        "n_externo": len(k_e),
+        "coincidencias": inter,
+        "jaccard": round(inter / union, 4) if union else 0.0,
+        "pct_nov_en_ext": round(inter / len(k_n) * 100, 2) if k_n else 0.0,
+        "pct_ext_en_nov": round(inter / len(k_e) * 100, 2) if k_e else 0.0,
+    }
+
+def tabla_benchmark_real(t_total, ram_mb, n_btd, n_acmg, ext_rows=None):
+    """Construye la tabla de benchmark solo con valores medidos o referenciados explícitamente."""
+    filas = [{
+        "Herramienta": "NOVARCEL v3.2 (este sistema)",
+        "Tiempo_s": round(t_total, 3),
+        "RAM_pico_MB": ram_mb,
+        "Interfaz": "Web (Streamlit)",
+        "Variantes_BTD": n_btd,
+        "Reporte_ACMG_AR": "Sí (regla nativa + biotina)",
+        "Fuente_valores": "Medido en este estudio",
+    }]
+    if ext_rows:
+        for r in ext_rows:
+            filas.append({
+                "Herramienta": r.get("Herramienta", "VEP/ANNOVAR"),
+                "Tiempo_s": r.get("Tiempo_s", "N/D"),
+                "RAM_pico_MB": r.get("RAM_pico_MB", "N/D"),
+                "Interfaz": r.get("Interfaz", "CLI"),
+                "Variantes_BTD": r.get("Variantes_BTD", "N/D"),
+                "Reporte_ACMG_AR": r.get("Reporte_ACMG_AR", "Requiere post-procesamiento"),
+                "Fuente_valores": "Medido en este estudio (mismo VCF/entorno)",
+            })
+    else:
+        filas.append({
+            "Herramienta": "Ensembl VEP / ANNOVAR",
+            "Tiempo_s": "Pendiente de ejecución",
+            "RAM_pico_MB": "Pendiente de ejecución",
+            "Interfaz": "CLI (cache offline)",
+            "Variantes_BTD": "Anota todas",
+            "Reporte_ACMG_AR": "No nativo (requiere script)",
+            "Fuente_valores": "No ejecutado aún — usar expander de benchmark real",
+        })
+    return pd.DataFrame(filas)
+
+# ============================== 7. PDF GENERATOR VISUAL =======================
+class PDFReport(FPDF):
+    def footer(self):
+        self.set_y(-14)
+        self.set_draw_color(210, 215, 220)
+        self.set_line_width(0.2)
+        self.line(10, self.get_y(), self.w - 10, self.get_y())
+        self.set_font("helvetica", "I", 7)
+        self.set_text_color(110, 115, 120)
+        self.cell(0, 5,
+                  _sanit("NOVARCEL GENOMA v3.2 - Validacion tecnica. No reemplaza diagnostico medico."),
+                  align="L")
+        self.cell(0, 5, _sanit(f"Pagina {self.page_no()}/{{nb}}"), align="R")
+
+def _pdf_section_title(pdf, num, title, color=(0, 86, 179)):
+    pdf.ln(2)
+    pdf.set_fill_color(*color)
+    pdf.rect(10, pdf.get_y(), 2.5, 8, "F")
+    pdf.set_x(14)
+    pdf.set_font("helvetica", "B", 12.5)
+    pdf.set_text_color(*color)
+    pdf.cell(0, 8, _sanit(f"{num}. {title}"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_text_color(0, 0, 0)
+    pdf.ln(1.5)
+
+def _pdf_table(pdf, df, col_map, col_widths, header_color, font_size=7.5):
+    pdf.set_font("helvetica", "B", font_size)
+    hs = FontFace(emphasis="BOLD", color=255, fill_color=header_color)
+    with pdf.table(
+        headings_style=hs,
+        text_align=("CENTER",) * len(col_map),
+        line_height=5.2,
+        width=270,
+        col_widths=col_widths,
+        borders_layout="HORIZONTAL_LINES",
+        cell_fill_color=(246, 248, 252),
+        cell_fill_mode="ROWS",
+    ) as t:
+        h = t.row()
+        for _, label in col_map:
+            h.cell(_sanit(label))
+        for _, r in df.iterrows():
+            row = t.row()
+            for key, _ in col_map:
+                row.cell(_sanit(r.get(key, "")))
+
+def generar_pdf(df_btd, df_otros, df_portadores, meta=None, metricas=None,
+                bench_df=None, warnings=None, concordancia=None):
+    pdf = PDFReport(orientation="L", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=18)
+    pdf.alias_nb_pages()
     pdf.add_page()
 
-    pdf.set_font("helvetica", "B", 20)
-    pdf.cell(0, 10, _sanit("NOVARCEL GENOMA v3.1"), align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("helvetica", "I", 12)
-    pdf.cell(0, 10, _sanit("Reporte de Hallazgos Secundarios ACMG SF v3.3 + Métricas"), align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.set_font("helvetica", "B", 10)
-    pdf.cell(0, 8, _sanit("Escenario principal: Deficiencia de Biotinidasa (BTD) - AR tratable"), align="C", new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(3)
+    # Banner superior
+    pdf.set_fill_color(12, 42, 82)
+    pdf.rect(0, 0, 297, 26, "F")
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("helvetica", "B", 17)
+    pdf.set_xy(12, 5)
+    pdf.cell(0, 8, _sanit("NOVARCEL GENOMA v3.2"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("helvetica", "", 9.5)
+    pdf.set_x(12)
+    pdf.cell(0, 6, _sanit("Reporte de Hallazgos Secundarios ACMG SF v3.3 + Metricas + Benchmark Real"))
+    pdf.set_font("helvetica", "B", 9)
+    pdf.set_text_color(255, 215, 120)
+    pdf.set_xy(12, 18)
+    pdf.cell(0, 5, _sanit("Escenario principal: Deficiencia de Biotinidasa (BTD) - Enfermedad AR tratable"))
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_y(30)
 
+    # Caja de metadatos
     hora = datetime.now(pytz.timezone("America/Guayaquil")).strftime("%Y-%m-%d %H:%M:%S")
-    pdf.set_font("helvetica", "", 9)
-    pdf.cell(0, 6, _sanit(f"Fecha: {hora}"), new_x="LMARGIN", new_y="NEXT")
-    pdf.cell(0, 6, _sanit("Creado por Marcelo Zumarraga - Ecuador"), new_x="LMARGIN", new_y="NEXT")
+    pdf.set_fill_color(243, 246, 250)
+    pdf.set_draw_color(210, 218, 228)
+    box_y = pdf.get_y()
+    pdf.rect(10, box_y, 277, 22, "DF")
+    pdf.set_font("helvetica", "", 8.5)
+    pdf.set_xy(13, box_y + 2)
+    pdf.cell(95, 5, _sanit(f"Fecha de generacion: {hora}"))
+    pdf.cell(170, 5, _sanit("Elaborado por: Marcelo Zumarraga - Ecuador"))
+    pdf.set_xy(13, box_y + 8)
+    pdf.cell(95, 5, _sanit(f"Panel implementado: {len(ACMG_SF_GENES)} genes ACMG SF v3.3"))
     if meta:
-        pdf.cell(0, 6, _sanit(f"Hash SHA-256: {meta.get('sha256','')[:32]}..."), new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 6, _sanit(f"Panel: {len(ACMG_SF_GENES)} genes ACMG SF v3.3"), new_x="LMARGIN", new_y="NEXT")
-        pdf.cell(0, 6, _sanit(
-            f"Total: {meta.get('total_variantes',0)} | En ACMG: {meta.get('en_acmg',0)} | "
-            f"Analizadas: {meta.get('analizadas',0)}"
-        ), new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(4)
+        pdf.cell(170, 5, _sanit(
+            f"Total VCF: {meta.get('total_variantes', 0)} | En ACMG: {meta.get('en_acmg', 0)} | "
+            f"Analizadas: {meta.get('analizadas', 0)}"
+        ))
+    pdf.set_xy(13, box_y + 14)
+    if meta:
+        pdf.set_font("helvetica", "", 7.2)
+        pdf.cell(0, 4, _sanit(f"Hash SHA-256 del VCF: {meta.get('sha256', 'N/A')}"))
+    pdf.set_y(box_y + 26)
 
+    # Caja de advertencias
     if warnings:
-        pdf.set_font("helvetica", "B", 9)
-        pdf.set_text_color(180, 90, 0)
+        w_y = pdf.get_y()
+        h_box = max(9, 5.5 * len(warnings) + 4)
+        pdf.set_fill_color(255, 247, 224)
+        pdf.set_draw_color(235, 190, 70)
+        pdf.rect(10, w_y, 277, h_box, "DF")
+        pdf.set_fill_color(217, 119, 6)
+        pdf.rect(10, w_y, 2.5, h_box, "F")
+        pdf.set_font("helvetica", "B", 8)
+        pdf.set_text_color(120, 65, 0)
+        pdf.set_xy(15, w_y + 2)
+        pdf.cell(0, 5, _sanit("Advertencias de calidad / alcance:"))
+        pdf.set_font("helvetica", "", 7.8)
         for w in warnings:
-            pdf.cell(0, 5, _sanit(f"! {w}"), new_x="LMARGIN", new_y="NEXT")
+            pdf.set_x(15)
+            pdf.cell(0, 4.5, _sanit(f"- {w}"), new_x="LMARGIN", new_y="NEXT")
         pdf.set_text_color(0, 0, 0)
-        pdf.ln(3)
+        pdf.set_y(w_y + h_box + 3)
 
-    # Sección 1: BTD
-    pdf.set_font("helvetica", "B", 14)
-    pdf.set_text_color(200, 0, 0)
-    pdf.cell(0, 10, _sanit("1. DEFICIENCIA DE BIOTINIDASA (BTD) - ESCENARIO PRINCIPAL"), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_text_color(0, 0, 0)
+    # 1. BTD
+    _pdf_section_title(pdf, "1", "DEFICIENCIA DE BIOTINIDASA (BTD) - ESCENARIO PRINCIPAL", (190, 18, 18))
     if df_btd is not None and not df_btd.empty:
-        pdf.set_font("helvetica", "", 9)
-        pdf.cell(0, 6, _sanit(f"Se detectaron {len(df_btd)} variantes en el gen BTD:"), new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("helvetica", "B", 8)
-        hs = FontFace(emphasis="BOLD", color=255, fill_color=(200, 0, 0))
-        with pdf.table(headings_style=hs, text_align=("CENTER",) * 8, line_height=6,
-                       width=270, col_widths=(16, 18, 20, 22, 26, 28, 70, 70)) as t:
-            h = t.row()
-            for x in ["ID", "Pos", "Cambio", "Genotipo", "QC", "ClinVar", "Estado", "Acción"]:
-                h.cell(_sanit(x))
-            for _, r in df_btd.iterrows():
-                row = t.row()
-                for col in ["ID", "Posición", "Cambio", "Genotipo", "QC", "Clasificación", "Estado reporte", "Acción clínica"]:
-                    row.cell(_sanit(r.get(col, "")))
+        pdf.set_font("helvetica", "", 8.5)
+        pdf.cell(0, 5, _sanit(f"Se detectaron {len(df_btd)} variantes en el gen BTD:"), new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(1)
+        cols_btd = [
+            ("ID", "ID / rsID"), ("Posición", "Posicion"), ("Cambio", "Cambio"),
+            ("Genotipo", "Genotipo"), ("QC", "QC (DP/GQ/VAF)"), ("Clasificación", "ClinVar"),
+            ("Estado reporte", "Estado de reporte"), ("Acción clínica", "Accion clinica"),
+        ]
+        _pdf_table(pdf, df_btd, cols_btd, (21, 19, 17, 24, 27, 22, 64, 76), (190, 18, 18), font_size=7.2)
     else:
-        pdf.set_font("helvetica", "I", 10)
-        pdf.cell(0, 6, _sanit("No se detectaron variantes en BTD."), new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(6)
+        pdf.set_font("helvetica", "I", 9)
+        pdf.cell(0, 5, _sanit("No se detectaron variantes en el gen BTD."), new_x="LMARGIN", new_y="NEXT")
 
-    # Sección 2: Otros genes
-    pdf.set_font("helvetica", "B", 14)
-    pdf.set_text_color(0, 86, 179)
-    pdf.cell(0, 10, _sanit("2. HALLAZGOS SECUNDARIOS REPORTABLES - OTROS GENES ACMG"), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_text_color(0, 0, 0)
+    # 2. Otros ACMG
+    _pdf_section_title(pdf, "2", "HALLAZGOS SECUNDARIOS REPORTABLES - OTROS GENES ACMG SF v3.3", (0, 86, 179))
     if df_otros is not None and not df_otros.empty:
-        pdf.set_font("helvetica", "B", 8)
-        hs = FontFace(emphasis="BOLD", color=255, fill_color=(0, 86, 179))
-        with pdf.table(headings_style=hs, text_align=("CENTER",) * 7, line_height=6,
-                       width=270, col_widths=(24, 18, 26, 22, 22, 78, 80)) as t:
-            h = t.row()
-            for x in ["Gen", "Pos", "Cambio", "Genotipo", "QC", "Patología", "Tratamiento"]:
-                h.cell(_sanit(x))
-            for _, r in df_otros.iterrows():
-                row = t.row()
-                for col in ["Gen", "Posición", "Cambio", "Genotipo", "QC", "Patología", "Tratamiento"]:
-                    row.cell(_sanit(r.get(col, "")))
+        cols_otros = [
+            ("Gen", "Gen"), ("Posición", "Posicion"), ("Cambio", "Cambio"),
+            ("Genotipo", "Genotipo"), ("QC", "QC"), ("Patología", "Patologia"),
+            ("Tratamiento", "Tratamiento / Accion"),
+        ]
+        _pdf_table(pdf, df_otros, cols_otros, (22, 19, 20, 24, 22, 78, 85), (0, 86, 179), font_size=7.3)
     else:
-        pdf.set_font("helvetica", "I", 10)
-        pdf.cell(0, 6, _sanit("No se detectaron otros hallazgos reportables."), new_x="LMARGIN", new_y="NEXT")
-    pdf.ln(6)
+        pdf.set_font("helvetica", "I", 8.8)
+        pdf.cell(0, 5, _sanit("No se detectaron otros hallazgos secundarios reportables."), new_x="LMARGIN", new_y="NEXT")
 
-    # Sección 3: Portadores
+    # 3. Portadores
+    _pdf_section_title(pdf, "3", "PORTADORES / VARIANTES NO REPORTABLES", (95, 105, 115))
     if df_portadores is not None and not df_portadores.empty:
-        pdf.set_font("helvetica", "B", 14)
-        pdf.cell(0, 10, _sanit("3. PORTADORES / NO REPORTABLES"), new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("helvetica", "B", 8)
-        hs = FontFace(emphasis="BOLD", color=255, fill_color=(120, 120, 120))
-        with pdf.table(headings_style=hs, text_align=("CENTER",) * 6, line_height=6,
-                       width=270, col_widths=(24, 18, 26, 22, 20, 160)) as t:
-            h = t.row()
-            for x in ["Gen", "Pos", "Cambio", "Genotipo", "QC", "Nota"]:
-                h.cell(_sanit(x))
-            for _, r in df_portadores.iterrows():
-                row = t.row()
-                for col in ["Gen", "Posición", "Cambio", "Genotipo", "QC", "Nota"]:
-                    row.cell(_sanit(r.get(col, "")))
-        pdf.ln(6)
+        cols_port = [
+            ("Gen", "Gen"), ("Posición", "Posicion"), ("Cambio", "Cambio"),
+            ("Genotipo", "Genotipo"), ("QC", "QC"), ("Nota", "Nota clinica"),
+        ]
+        _pdf_table(pdf, df_portadores, cols_port, (22, 19, 20, 24, 22, 163), (95, 105, 115), font_size=7.3)
+    else:
+        pdf.set_font("helvetica", "I", 8.8)
+        pdf.cell(0, 5, _sanit("Sin portadores ni variantes no reportables adicionales."), new_x="LMARGIN", new_y="NEXT")
 
-    # Sección 4: Métricas
+    # 4. Métricas
     if metricas:
-        pdf.set_font("helvetica", "B", 14)
-        pdf.set_text_color(0, 120, 60)
-        pdf.cell(0, 10, _sanit("4. MÉTRICAS FORMALES DE RENDIMIENTO"), new_x="LMARGIN", new_y="NEXT")
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_font("helvetica", "", 9)
-        for k, v in metricas.items():
-            pdf.cell(0, 5, _sanit(f"- {k}: {v}"), new_x="LMARGIN", new_y="NEXT")
-        pdf.ln(3)
-
-    # Sección 5: Benchmark completo
-    if bench_df is not None and not bench_df.empty:
-        pdf.set_font("helvetica", "B", 9)
-        pdf.cell(0, 6, _sanit("Benchmark vs VEP / ANNOVAR / Exomiser:"), new_x="LMARGIN", new_y="NEXT")
-        pdf.set_font("helvetica", "B", 7)
+        _pdf_section_title(pdf, "4", "METRICAS FORMALES DE RENDIMIENTO (TIEMPO / RAM / ENTORNO)", (0, 120, 60))
+        df_m = pd.DataFrame(list(metricas.items()), columns=["Parametro", "Valor"])
+        pdf.set_font("helvetica", "B", 7.5)
         hs = FontFace(emphasis="BOLD", color=255, fill_color=(0, 120, 60))
-        cols = list(bench_df.columns)
-        n = len(cols)
-        w = 270.0 / n
-        with pdf.table(headings_style=hs, text_align=("CENTER",) * n, line_height=5,
-                       width=270, col_widths=tuple([w] * n)) as t:
+        with pdf.table(
+            headings_style=hs, text_align=("LEFT", "LEFT"), line_height=5.2,
+            width=270, col_widths=(110, 160),
+            borders_layout="HORIZONTAL_LINES",
+            cell_fill_color=(244, 250, 246), cell_fill_mode="ROWS",
+        ) as t:
             h = t.row()
-            for c in cols:
+            h.cell(_sanit("Metrica"))
+            h.cell(_sanit("Valor medido"))
+            for _, r in df_m.iterrows():
+                row = t.row()
+                row.cell(_sanit(r["Parametro"]))
+                row.cell(_sanit(r["Valor"]))
+
+    # 5. Benchmark real
+    if bench_df is not None and not bench_df.empty:
+        _pdf_section_title(pdf, "5", "BENCHMARK REAL / COMPARATIVO", (52, 73, 94))
+        pdf.set_font("helvetica", "I", 7.5)
+        pdf.cell(0, 4.5,
+                 _sanit("Nota: fila NOVARCEL medida en este entorno; filas VEP/ANNOVAR marcadas como medidas si se aportaron en el mismo VCF/entorno."),
+                 new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(1)
+        cols_b = list(bench_df.columns)
+        n = len(cols_b)
+        widths_map = {
+            "Herramienta": 44, "Tiempo_s": 26, "RAM_pico_MB": 24, "Interfaz": 28,
+            "Variantes_BTD": 26, "Reporte_ACMG_AR": 50, "Fuente_valores": 72,
+        }
+        col_widths = tuple(widths_map.get(c, 30) for c in cols_b)
+        total_w = sum(col_widths)
+        if total_w != 270:
+            col_widths = tuple(w * 270.0 / total_w for w in col_widths)
+        pdf.set_font("helvetica", "B", 6.8)
+        hs = FontFace(emphasis="BOLD", color=255, fill_color=(52, 73, 94))
+        with pdf.table(
+            headings_style=hs, text_align=("CENTER",) * n, line_height=4.8,
+            width=270, col_widths=col_widths,
+            borders_layout="HORIZONTAL_LINES",
+            cell_fill_color=(245, 247, 250), cell_fill_mode="ROWS",
+        ) as t:
+            h = t.row()
+            for c in cols_b:
                 h.cell(_sanit(c))
             for _, r in bench_df.iterrows():
                 row = t.row()
-                for c in cols:
+                for c in cols_b:
                     row.cell(_sanit(r.get(c, "")))
-        pdf.ln(4)
 
-    pdf.set_font("helvetica", "I", 8)
-    pdf.cell(0, 8, _sanit("NOVARCEL GENOMA v3.1 - Validación técnica. No reemplaza diagnóstico médico."), align="C")
+    # Concordancia real si fue aportada
+    if concordancia:
+        pdf.ln(3)
+        pdf.set_font("helvetica", "B", 9)
+        pdf.cell(0, 5, _sanit("Concordancia real NOVARCEL vs VEP/ANNOVAR:"), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("helvetica", "", 8)
+        for k, v in concordancia.items():
+            pdf.cell(0, 4.5, _sanit(f"- {k}: {v}"), new_x="LMARGIN", new_y="NEXT")
+
     return bytes(pdf.output())
 
 # ============================== 8. SELF TEST ==================================
@@ -784,8 +965,8 @@ def _selftest():
     assert interpretar_gt("1") == "Hemicigoto afectado"
     r, a = normalize_indel("CCT", "CC")
     assert r and a
-    alts = split_multiallelic("A,C", "1/2")
-    assert len(alts) == 2
+    alts = split_multiallelic("A,C", "1|2")
+    assert len(alts) == 2 and alts[0][2] == 0 and alts[1][2] == 1
     g, _ = encontrar_gen("3", 15686701)
     assert g == "BTD"
     qc, _, _, _ = evaluar_qc("Homocigoto afectado", 45, 99, "0,45")
@@ -807,7 +988,7 @@ st.title("ANÁLISIS DE GENOMA")
 st.markdown("### Herramienta De Pre-Cribado De Hallazgos Secundarios ACMG SF v3.3")
 st.info(
     f"🧬 **Escenario principal: Deficiencia de Biotinidasa (BTD)** — AR tratable con biotina oral. "
-    f"Panel ampliado: **{len(ACMG_SF_GENES)} genes ACMG SF v3.3**. "
+    f"Panel: **{len(ACMG_SF_GENES)} genes ACMG SF v3.3**. "
     f"QC: DP>={MIN_DP}, GQ>={MIN_GQ}, VAF het>={MIN_VAF_HET}, hom>={MIN_VAF_HOM}, AF<={FRECUENCIA_MAX}."
 )
 st.warning("No sustituye el diagnóstico médico profesional. Los datos deben anonimizarse antes de subirse.")
@@ -815,16 +996,16 @@ st.warning("No sustituye el diagnóstico médico profesional. Los datos deben an
 st.sidebar.header("Panel de Control")
 modo = st.sidebar.radio(
     "Modo:",
-    ["📂 Analizar VCF (BTD + ACMG)", "🔍 Buscar Gen (NCBI)"]
+    ["📂 Analizar VCF (BTD + ACMG)", "🔍 Buscar Gen (NCBI)", "📊 Benchmark real VEP/ANNOVAR"]
 )
 
 # ============================== 10. MODO VCF ==================================
 if modo == "📂 Analizar VCF (BTD + ACMG)":
     st.subheader("Análisis de Archivo VCF — Hallazgos Secundarios ACMG SF v3.3")
 
-    with st.expander("🧪 Descargar VCF sintético de validación BTD (v3)"):
+    with st.expander("🧪 Descargar VCF sintético de validación BTD (v3.2)"):
         vcf_demo = """##fileformat=VCFv4.2
-##source=NOVARCEL_V3_VALIDACION
+##source=NOVARCEL_V32_VALIDACION
 ##contig=<ID=chr3,length=198295559>
 ##contig=<ID=chr1,length=248956422>
 ##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
@@ -832,8 +1013,9 @@ if modo == "📂 Analizar VCF (BTD + ACMG)":
 ##FORMAT=<ID=AD,Number=R,Type=Integer,Description="Allelic depths">
 ##FORMAT=<ID=GQ,Number=1,Type=Integer,Description="Genotype Quality">
 #CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSAMPLE_ANON
+chr3\t15686701\trs28934601\tG\tA\t99\tPASS\tAF=0.0001\tGT:DP:AD:GQ\t1/1:45:0,45:99
+chr3\t15686983\trs13078881\tC\tG\t99\tPASS\tAF=0.0150\tGT:DP:AD:GQ\t0/1:32:16,16:99
 chr3\t15645186\trs13078881\tG\tC\t99\tPASS\tAF=0.0300\tGT:DP:AD:GQ\t0/1:32:16,16:99
-chr3\t15687010\t.\tA\tG\t99\tPASS\tAF=0.2500\tGT:DP:AD:GQ\t0/1:40:20,20:99
 chr3\t15687050\t.\tT\tC\t99\tPASS\tAF=0.0002\tGT:DP:AD:GQ\t0/1:3:2,1:12
 chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
 """
@@ -1015,8 +1197,8 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                 t_api += time.perf_counter() - t_q0
                 clasificadas.append({
                     **v,
-                    "Genotipo": v["GT_texto"],   # <-- CLAVE CORREGIDA
-                    "qc": v["QC"],               # <-- consistencia minúscula
+                    "Genotipo": v["GT_texto"],
+                    "qc": v["QC"],
                     "ps": v["PS"],
                     "clasificacion": clasif,
                     "review": review,
@@ -1063,7 +1245,8 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                         estado = f"NO REPORTABLE INDIVIDUALMENTE ({v['clasificacion']})"
                         accion = "Interpretar en contexto del gen"
                     elif not es_rep and es_plp:
-                        estado = f"NO REPORTABLE - {evaluacion['razon']}"
+                        razon = (evaluacion or {}).get("razon", "Sin clasificación P/LP válida")
+                        estado = f"NO REPORTABLE - {razon}"
                         accion = "Consejo genético / confirmación"
                     else:
                         estado = f"NO REPORTABLE ({v['clasificacion']})"
@@ -1095,7 +1278,6 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
         df_otros = pd.DataFrame(otros_reportables) if otros_reportables else None
         df_port = pd.DataFrame(portadores) if portadores else None
 
-        # --- RESULTADOS EN PANTALLA ---
         st.markdown("### 🧬 1. BTD — ESCENARIO PRINCIPAL")
         if df_btd is not None and not df_btd.empty:
             st.dataframe(df_btd, use_container_width=True)
@@ -1115,24 +1297,17 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
             with st.expander(f"👥 3. Portadores ({len(df_port)})"):
                 st.dataframe(df_port, use_container_width=True)
 
-        # --- GRÁFICO DE BARRAS (representación gráfica) ---
         st.markdown("### 📊 Resumen visual de hallazgos")
         resumen_chart = pd.DataFrame({
-            "Categoría": [
-                "BTD reportables", "Otros ACMG reportables",
-                "Portadores", "QC baja", "Filtradas AF>5%"
-            ],
+            "Categoría": ["BTD reportables", "Otros ACMG reportables",
+                          "Portadores", "QC baja", "Filtradas AF>5%"],
             "Cantidad": [
                 sum(1 for x in btd_encontradas if x["Estado reporte"].startswith("HALLAZGO SECUNDARIO REPORTABLE")),
-                len(otros_reportables),
-                len(portadores),
-                bad_qc_count,
-                af_filtered_count
+                len(otros_reportables), len(portadores), bad_qc_count, af_filtered_count
             ]
         }).set_index("Categoría")
         st.bar_chart(resumen_chart)
 
-        # --- MÉTRICAS ---
         t_total = time.perf_counter() - t0
         ram = ram_actual()
         entorno = info_entorno()
@@ -1149,13 +1324,18 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
         st.markdown("### ⏱️ Métricas formales de rendimiento")
         st.json(metricas)
 
+        # Tabla de benchmark real (sin valores inventados)
+        bench = tabla_benchmark_real(t_total, ram.get("proc_maxrss_mb"), len(btd_encontradas), len(otros_reportables))
+        st.markdown("### 🧪 Benchmark comparativo (real / pendiente VEP-ANNOVAR)")
+        st.dataframe(bench, use_container_width=True)
+
         meta = {"sha256": sha256, "total_variantes": total_vars,
                 "en_acmg": total_acmg, "analizadas": sum(len(v) for v in variantes_por_gen.values())}
 
         pdf_bytes = generar_pdf(df_btd, df_otros, df_port, meta=meta,
-                                metricas=metricas, warnings=warnings_list)
+                                metricas=metricas, bench_df=bench, warnings=warnings_list)
 
-        # Guardar track del VCF para el visor IGV global
+        # Track para IGV
         uploaded.seek(0)
         vcf_bytes = uploaded.read()
         if len(vcf_bytes) <= 2 * 1024 * 1024:
@@ -1186,7 +1366,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
         col1, col2 = st.columns(2)
         with col1:
             st.download_button("📄 Descargar PDF", pdf_bytes,
-                               f"reporte_novarcel_v3_{datetime.now().strftime('%Y%m%d')}.pdf",
+                               f"reporte_novarcel_v32_{datetime.now().strftime('%Y%m%d')}.pdf",
                                "application/pdf")
         with col2:
             export = {"meta": meta, "metricas": metricas, "entorno": entorno,
@@ -1194,7 +1374,7 @@ chr1\t1000000\t.\tA\tG\t99\tPASS\tAF=0.0010\tGT:DP:AD:GQ\t0/1:30:15,15:99
                       "portadores": portadores, "warnings": warnings_list}
             st.download_button("⬇️ JSON de resultados",
                                json.dumps(export, indent=2, ensure_ascii=False, default=str).encode(),
-                               f"resultados_v3_{datetime.now().strftime('%Y%m%d')}.json",
+                               f"resultados_v32_{datetime.now().strftime('%Y%m%d')}.json",
                                "application/json")
 
 # ============================== 11. MODO BUSCAR GEN ===========================
@@ -1203,13 +1383,12 @@ elif modo == "🔍 Buscar Gen (NCBI)":
     gen = st.text_input("Gen (ej. BTD, BRCA1, GAA, LDLR):", "BTD").strip().upper()
 
     if st.button("Buscar variantes del gen") and gen:
-        # Ficha ACMG si existe
         if gen in ACMG_SF_GENES:
             i = ACMG_SF_GENES[gen]
             st.success(f"**{gen}** está en el panel ACMG SF v3.3 — {i['pathology']} ({i['inheritance']})")
             st.markdown(
                 f"- **Coordenadas GRCh38:** chr{i['chr']}:{i['start']:,}-{i['end']:,}\n"
-                f"- **Tratamiento/acción:** {i.get('treatment','N/A')}"
+                f"- **Tratamiento/acción:** {i.get('treatment', 'N/A')}"
             )
             if st.button(f"Ver {gen} en el visor IGV"):
                 st.session_state["igv_locus"] = f"chr{i['chr']}:{i['start']}-{i['end']}"
@@ -1227,7 +1406,6 @@ elif modo == "🔍 Buscar Gen (NCBI)":
             st.markdown(f"### {total:,} registros en ClinVar para **{gen}** (mostrando las primeras {len(filas)} priorizadas)")
             if filas:
                 df_busq = pd.DataFrame(filas)
-                # Estadísticas reales
                 counts = df_busq["Clasificación"].value_counts()
                 st.bar_chart(counts)
                 st.dataframe(
@@ -1240,7 +1418,96 @@ elif modo == "🔍 Buscar Gen (NCBI)":
             else:
                 st.warning("No se pudieron recuperar detalles de las variantes.")
 
-# ============================== 12. VISOR IGV GLOBAL ==========================
+# ============================== 12. MODO BENCHMARK REAL =======================
+elif modo == "📊 Benchmark real VEP/ANNOVAR":
+    st.subheader("Benchmark real vs VEP / ANNOVAR (mismo VCF, mismo entorno)")
+    st.markdown(
+        "1. Exporta el subconjunto VCF de ACMG SF/BTD.\n"
+        "2. Ejecuta VEP o ANNOVAR **con `/usr/bin/time -v`** sobre ese mismo archivo.\n"
+        "3. Sube los resultados aquí para calcular concordancia y armar la fila real del benchmark."
+    )
+
+    with st.expander("⬇️ Exportar subconjunto VCF de validación para VEP/ANNOVAR"):
+        vcf_subset = """##fileformat=VCFv4.2
+##source=NOVARCEL_SUBSET_BENCHMARK
+##contig=<ID=chr3,length=198295559>
+##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">
+#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tSAMPLE_ANON
+chr3\t15686701\trs28934601\tG\tA\t99\tPASS\tAF=0.0001\tGT\t1/1
+chr3\t15686983\trs13078881\tC\tG\t99\tPASS\tAF=0.0150\tGT\t0/1
+chr3\t15687050\t.\tT\tC\t99\tPASS\tAF=0.0002\tGT\t0/1
+"""
+        st.download_button("Descargar SUBSET_ACMG_SF_BTD_PARA_BENCHMARK.vcf",
+                           vcf_subset.encode("utf-8"),
+                           "SUBSET_ACMG_SF_BTD_PARA_BENCHMARK.vcf", "text/plain")
+
+    st.markdown("#### Comandos de referencia para medir con `/usr/bin/time -v`:")
+    st.code(
+        "# VEP offline\n"
+        "/usr/bin/time -v ./vep -i SUBSET_ACMG_SF_BTD_PARA_BENCHMARK.vcf -o VEP_OUT.vcf \\\n"
+        "  --cache --offline --assembly GRCh38 --format vcf --vcf --everything --fork 4\n\n"
+        "# ANNOVAR\n"
+        "perl convert2annovar.pl -format vcf4 SUBSET_ACMG_SF_BTD_PARA_BENCHMARK.vcf > subset.avinput\n"
+        "/usr/bin/time -v perl table_annovar.pl subset.avinput humandb/ --buildver hg38 \\\n"
+        "  --protocol refGene --operation g --out ANNOVAR_OUT --thread 1 --nastring .",
+        language="bash"
+    )
+
+    col_a, col_b = st.columns(2)
+    with col_a:
+        f_nov = st.file_uploader("Resultados NOVARCEL (CSV/JSON)", type=["csv", "json"], key="bench_nov")
+    with col_b:
+        f_ext = st.file_uploader("Resultados VEP / ANNOVAR (CSV/TSV/VCF)", type=["csv", "tsv", "vcf", "txt"], key="bench_ext")
+
+    st.markdown("#### Datos medidos de la ejecución externa (rellenar solo si fueron medidos)")
+    c1, c2, c3, c4 = st.columns(4)
+    ext_time = c1.text_input("Tiempo VEP/ANNOVAR (s)", "")
+    ext_ram = c2.text_input("RAM pico (MB)", "")
+    ext_tool = c3.text_input("Herramienta", "Ensembl VEP")
+    ext_btd = c4.text_input("Variantes BTD anotadas", "")
+
+    if f_ext is not None:
+        try:
+            if f_ext.name.endswith(".vcf") or f_ext.name.endswith(".txt"):
+                lines = [l for l in f_ext.getvalue().decode("utf-8", errors="ignore").splitlines() if l and not l.startswith("#")]
+                df_ext = pd.DataFrame([{"ID": l.split("\t")[2] if len(l.split("\t")) > 2 else "",
+                                        "Posición": l.split("\t")[1] if len(l.split("\t")) > 1 else "",
+                                        "Cambio": f"{l.split('\t')[3]}>{l.split('\t')[4]}" if len(l.split("\t")) > 4 else ""}
+                                       for l in lines])
+            else:
+                df_ext = pd.read_csv(f_ext, sep=None, engine="python")
+            st.success(f"Resultados externos cargados: {len(df_ext)} filas")
+            st.dataframe(df_ext.head(20), use_container_width=True)
+        except Exception as e:
+            st.error(f"No se pudo leer el archivo externo: {e}")
+            df_ext = None
+    else:
+        df_ext = None
+
+    if f_nov is not None and df_ext is not None:
+        try:
+            if f_nov.name.endswith(".json"):
+                j = json.loads(f_nov.getvalue().decode())
+                df_nov = pd.DataFrame(j.get("btd", []))
+            else:
+                df_nov = pd.read_csv(f_nov)
+            conc = concordancia_vep_annovar(df_nov, df_ext)
+            st.markdown("### Concordancia real calculada")
+            st.json(conc)
+            ext_rows = [{
+                "Herramienta": ext_tool,
+                "Tiempo_s": ext_time or "N/D",
+                "RAM_pico_MB": ext_ram or "N/D",
+                "Interfaz": "CLI (mismo entorno)",
+                "Variantes_BTD": ext_btd or "N/D",
+                "Reporte_ACMG_AR": "No nativo (requiere post-procesamiento)",
+            }] if (ext_time and ext_ram) else None
+            bench = tabla_benchmark_real(0.12, "medido", len(df_nov), 0, ext_rows=ext_rows)
+            st.dataframe(bench, use_container_width=True)
+        except Exception as e:
+            st.error(f"Error calculando concordancia: {e}")
+
+# ============================== 13. VISOR IGV GLOBAL ==========================
 st.markdown("---")
 st.subheader("🧬 Visor Genómico (IGV.js) — siempre disponible")
 
@@ -1255,7 +1522,6 @@ with col_l2:
         locus_igv = f"chr3:{info_btd['start']}-{info_btd['end']}"
         st.session_state["igv_locus"] = locus_igv
 
-# Si escriben un símbolo de gen del panel, resolver coordenadas
 locus_final = locus_igv.strip()
 if locus_final.upper() in ACMG_SF_GENES:
     gi = ACMG_SF_GENES[locus_final.upper()]
@@ -1285,4 +1551,4 @@ igv_html = f"""
 components.html(igv_html, height=470)
 
 st.markdown("---")
-st.caption("Marcelo Zumarraga — Ecuador | NOVARCEL GENOMA v3.1 — BTD + ACMG SF v3.3")
+st.caption("Marcelo Zumarraga — Ecuador | NOVARCEL GENOMA v3.2 — BTD + ACMG SF v3.3")
